@@ -42,12 +42,18 @@ namespace CS2GameHelper.Utils
             _keyboardHook = new GlobalHook(HookType.WH_KEYBOARD_LL, KeyboardHookCallback);
         }
 
+        private const uint LlmhfInjected = 0x01;
+        private const uint LlkhfInjected = 0x10;
+
         private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
             if (nCode >= 0)
             {
                 var msg = (MouseMessages)wParam;
                 var mouseStruct = Marshal.PtrToStructure<User32.MSLLHOOKSTRUCT>(lParam);
+
+                if ((mouseStruct.Flags & LlmhfInjected) != 0)
+                    return User32.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
 
                 switch (msg)
                 {
@@ -82,9 +88,11 @@ namespace CS2GameHelper.Utils
         {
             if (nCode >= 0)
             {
-                // lParam указывает на KBDLLHOOKSTRUCT, но нам нужен только vkCode (первые 4 байта)
-                var vkCode = Marshal.ReadInt32(lParam);
-                var key = (Keys)vkCode;
+                var keyboardStruct = Marshal.PtrToStructure<User32.KBDLLHOOKSTRUCT>(lParam);
+                if ((keyboardStruct.Flags & LlkhfInjected) != 0)
+                    return User32.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+
+                var key = (Keys)keyboardStruct.VkCode;
                 var msg = (KeyboardMessages)wParam;
 
                 if (msg == KeyboardMessages.WmKeyDown || msg == KeyboardMessages.WmSysKeyDown)

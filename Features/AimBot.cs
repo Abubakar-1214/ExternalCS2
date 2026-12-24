@@ -59,6 +59,8 @@ namespace CS2GameHelper.Features
         private int _userMoveCount;
         private DateTime _lastShotTime = DateTime.MinValue;
         private bool _isCalibrated;
+        private DateTime _lastCalibrateAttempt = DateTime.MinValue;
+        private const int CalibrateRetryMs = 3000;
 
         // Контекст прицеливания (для расчёта deltaTime/accel и ConfirmHit).
         private DateTime _lastFrameTime = DateTime.MinValue;
@@ -142,12 +144,6 @@ namespace CS2GameHelper.Features
                 if (userMoveLen > _humanReactThreshold) _lastSuppressed = DateTime.Now;
                 if ((DateTime.Now - _lastSuppressed).TotalMilliseconds < SuppressMs) return;
 
-                if (!_isCalibrated)
-                {
-                    Calibrate();
-                    _isCalibrated = true;
-                }
-
                 if ((DateTime.Now - _lastAiUpdate).TotalMilliseconds > _aimUpdateIntervalMs && _userMoveCount > 0)
                 {
                     _userMoveAvg = _userMoveSum / _userMoveCount;
@@ -173,6 +169,16 @@ namespace CS2GameHelper.Features
 
                 var aimResult = _targetSelector.FindBestTarget(GameData, _dynamicFov);
                 Point aimPixels = Point.Empty;
+
+                if (!_isCalibrated)
+                {
+                    if (aimResult.Found && (DateTime.Now - _lastCalibrateAttempt).TotalMilliseconds > CalibrateRetryMs)
+                    {
+                        _lastCalibrateAttempt = DateTime.Now;
+                        if (Calibrate()) _isCalibrated = true;
+                    }
+                    return;
+                }
 
                 // === Расчёт фич для AimContext ===
                 var nowFrame = DateTime.UtcNow;
@@ -245,13 +251,14 @@ namespace CS2GameHelper.Features
                 if (isAutoMode && aimResult.Found && (DateTime.Now - _lastShotTime).TotalMilliseconds > _minShootIntervalMs)
                 {
                     lock (_stateLock) { _currentState = AimBotState.DownSuppressed; }
-                    shotFired = TryMouseDown();
+                    shotFired = TryShootTap();
                     shouldWait = shotFired;
                     _lastShotTime = DateTime.Now;
                 }
                 else if (isManualMode)
                 {
-                    shotFired = TryMouseDown();
+                    lock (_stateLock) { _currentState = AimBotState.DownSuppressed; }
+                    shotFired = TryShootTap();
                     shouldWait = shotFired;
                 }
 
@@ -315,12 +322,29 @@ namespace CS2GameHelper.Features
             _correctionProvider.AddObservation(in obsCtx, residualX, residualY);
         }
 
-        private bool TryMouseDown()
+        private bool TryShootTap()
         {
-            var mouseDown = false;
-            lock (_stateLock) { if (_currentState == AimBotState.DownSuppressed) { mouseDown = true; _currentState = AimBotState.Down; } }
-            if (mouseDown) Utility.MouseLeftDown();
-            return mouseDown;
+            var shouldFire = false;
+            lock (_stateLock)
+            {
+                if (_currentState == AimBotState.DownSuppressed)
+                {
+                    shouldFire = true;
+                    _currentState = AimBotState.Up;
+                }
+            }
+            if (!shouldFire) return false;
+
+            Utility.MouseLeftDown();
+            try
+            {
+                Thread.Sleep(15); // короткое удержание, чтобы игра засчитала выстрел
+            }
+            finally
+            {
+                Utility.MouseLeftUp();
+            }
+            return true;
         }
 
         private void ApplyHumanizedAimAdjustments(ref Point aimPixels, AimTargetResult aimResult)
@@ -390,29 +414,26 @@ namespace CS2GameHelper.Features
             return false;
         }
 
-        private void Calibrate()
+        private bool Calibrate()
         {
-            var horizontalSamples = new[]
+            var horizontalSamples = new List<double>();
+            foreach (var d in new[] { 100, -200, 300 })
             {
-                CalibrationMeasureHorizontalAnglePerPixel(100),
-                CalibrationMeasureHorizontalAnglePerPixel(-200),
-                CalibrationMeasureHorizontalAnglePerPixel(300)
-            }.Where(sample => sample > 0).ToList();
+                var sample = CalibrationMeasureHorizontalAnglePerPixel(d);
+                if (sample > 0) horizontalSamples.Add(sample);
+            }
+            if (horizontalSamples.Count == 0) return false;
 
-            if (horizontalSamples.Count > 0)
-                _anglePerPixelHorizontal = horizontalSamples.Average();
-
-            var verticalSamples = new[]
+            var verticalSamples = new List<double>();
+            foreach (var d in new[] { 60, -120, 180 })
             {
-                CalibrationMeasureVerticalAnglePerPixel(60),
-                CalibrationMeasureVerticalAnglePerPixel(-120),
-                CalibrationMeasureVerticalAnglePerPixel(180)
-            }.Where(sample => sample > 0).ToList();
+                var sample = CalibrationMeasureVerticalAnglePerPixel(d);
+                if (sample > 0) verticalSamples.Add(sample);
+            }
 
-            if (verticalSamples.Count > 0)
-                _anglePerPixelVertical = verticalSamples.Average();
-            else
-                _anglePerPixelVertical = _anglePerPixelHorizontal;
+            _anglePerPixelHorizontal = horizontalSamples.Average();
+            _anglePerPixelVertical = verticalSamples.Count > 0 ? verticalSamples.Average() : _anglePerPixelHorizontal;
+            return true;
         }
 
         private double CalibrationMeasureHorizontalAnglePerPixel(int deltaPixels)
@@ -422,8 +443,10 @@ namespace CS2GameHelper.Features
             var yawStart = AimingMath.GetYaw(GameData.Player.EyeDirection);
             Utility.MouseMove(deltaPixels, 0);
             Thread.Sleep(100);
+            var yawEnd = GameData?.Player != null ? AimingMath.GetYaw(GameData.Player.EyeDirection) : yawStart;
+            Utility.MouseMove(-deltaPixels, 0); // возвращаем прицел обратно (net-zero)
+            Thread.Sleep(50);
             if (GameData?.Player == null) return 0.0;
-            var yawEnd = AimingMath.GetYaw(GameData.Player.EyeDirection);
             return Math.Abs(AimingMath.NormalizeRadians(yawEnd - yawStart)) / Math.Abs(deltaPixels);
         }
 
@@ -434,8 +457,10 @@ namespace CS2GameHelper.Features
             var pitchStart = AimingMath.GetPitch(GameData.Player.EyeDirection);
             Utility.MouseMove(0, deltaPixels);
             Thread.Sleep(100);
+            var pitchEnd = GameData?.Player != null ? AimingMath.GetPitch(GameData.Player.EyeDirection) : pitchStart;
+            Utility.MouseMove(0, -deltaPixels); // возвращаем прицел обратно (net-zero)
+            Thread.Sleep(50);
             if (GameData?.Player == null) return 0.0;
-            var pitchEnd = AimingMath.GetPitch(GameData.Player.EyeDirection);
             return Math.Abs(pitchEnd - pitchStart) / Math.Abs(deltaPixels);
         }
     }
