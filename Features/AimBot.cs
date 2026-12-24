@@ -41,6 +41,9 @@ namespace CS2GameHelper.Features
         private static double _anglePerPixelHorizontal = 1;
         private static double _anglePerPixelVertical = 1;
 
+        public static volatile bool LastAimFound;
+        public static volatile bool IsCalibrated;
+
         private readonly CompositeAimProvider _correctionProvider;
         private readonly TargetSelector _targetSelector;
         private readonly UserInputHandler _inputHandler;
@@ -168,6 +171,7 @@ namespace CS2GameHelper.Features
                 }
 
                 var aimResult = _targetSelector.FindBestTarget(GameData, _dynamicFov);
+                LastAimFound = aimResult.Found;
                 Point aimPixels = Point.Empty;
 
                 if (!_isCalibrated)
@@ -177,6 +181,7 @@ namespace CS2GameHelper.Features
                         _lastCalibrateAttempt = DateTime.Now;
                         if (Calibrate()) _isCalibrated = true;
                     }
+                    IsCalibrated = _isCalibrated;
                     return;
                 }
 

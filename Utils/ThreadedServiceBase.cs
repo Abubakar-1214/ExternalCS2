@@ -96,21 +96,34 @@ public abstract class ThreadedServiceBase : IDisposable
 
     private void ThreadStart()
     {
+        var lastErrorLogUtc = DateTime.MinValue;
         try
         {
             while (_isRunning)
             {
-                FrameAction();
+                try
+                {
+                    FrameAction();
+                }
+                catch (ThreadInterruptedException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    var now = DateTime.UtcNow;
+                    if ((now - lastErrorLogUtc).TotalMilliseconds > 5000)
+                    {
+                        lastErrorLogUtc = now;
+                        Console.WriteLine($"[{ThreadName} ERROR] {ex.Message}\n{ex.StackTrace}");
+                    }
+                }
                 Thread.Sleep(ThreadFrameSleep);
             }
         }
         catch (ThreadInterruptedException)
         {
             // expected during shutdown
-        }
-        catch (NullReferenceException)
-        {
-            // legacy behaviour retained for existing services
         }
     }
 

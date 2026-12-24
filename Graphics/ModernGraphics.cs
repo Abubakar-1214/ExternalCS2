@@ -40,6 +40,7 @@ public class ModernGraphics : ThreadedServiceBase
     private bool _overlayVisible = true;
     private bool _lastF11 = false;
     private DateTime _autoHideUntil = DateTime.MinValue;
+    private DateTime _lastDiagnosticsUtc = DateTime.MinValue;
     private OverlayMenu? _overlayMenu;
 
     // Window styles
@@ -482,6 +483,27 @@ public class ModernGraphics : ThreadedServiceBase
 
         RenderFrame(_gameProcess.IsValid, _gameProcess.HasWindow);
         _window?.DoRender();
+        LogDiagnostics();
+    }
+
+    private void LogDiagnostics()
+    {
+        var now = DateTime.UtcNow;
+        if ((now - _lastDiagnosticsUtc).TotalMilliseconds < 2000) return;
+        _lastDiagnosticsUtc = now;
+        try
+        {
+            var proc = _gameProcess.Process;
+            var pid = proc is { HasExited: false } ? proc.Id : 0;
+            var player = _gameData.Player;
+            var entities = _gameData.Entities;
+            var alive = entities?.Count(e => e.IsAlive()) ?? 0;
+            Console.WriteLine($"[Status] pid={pid} attached={_gameProcess.IsValid} window={_gameProcess.HasWindow} player={(player != null ? ((nuint)player.AddressBase).ToString("X") : "null")} entities={entities?.Length ?? 0} alive={alive} aimFound={AimBot.LastAimFound} calibrated={AimBot.IsCalibrated} menu={_overlayMenu?.IsVisible ?? false} hooks={_inputHandler.IsHooksInstalled}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Status] error: {ex.Message}");
+        }
     }
 
     private void UpdateWindowPosition()
