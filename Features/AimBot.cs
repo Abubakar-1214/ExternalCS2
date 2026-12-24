@@ -69,7 +69,7 @@ namespace CS2GameHelper.Features
         private DateTime _lastFrameTime = DateTime.MinValue;
         private Vector3 _lastTargetVelocity = Vector3.Zero;
         private int _lastTargetIdForAccel = -1;
-        private int _aimBotLastDamage;
+        private float _aimBotLastDamage;
 
         // Последняя применённая коррекция: на следующем кадре измеряем фактическую
         // угловую ошибку от новой AimDirection и только её отдаём на обучение.
@@ -119,7 +119,13 @@ namespace CS2GameHelper.Features
 
         // Используем UserInputHandler для проверки хоткея (читаем из _config напрямую —
         // чтобы изменение AimBotKey через меню применялось без перезапуска).
-        private bool IsHotKeyDown() => _inputHandler.IsKeyDown(_config.AimBotKey);
+        private bool IsHotKeyDown()
+        {
+            var key = _config.AimBotKey;
+            if (key == Keys.LButton) return _inputHandler.IsLeftMouseDown;
+            if (key == Keys.RButton) return _inputHandler.IsRightMouseDown;
+            return _inputHandler.IsKeyDown(key);
+        }
 
         private static bool TryMouseMoveNew(Point aimPixels)
         {
@@ -176,7 +182,7 @@ namespace CS2GameHelper.Features
 
                 if (!_isCalibrated)
                 {
-                    if (aimResult.Found && (DateTime.Now - _lastCalibrateAttempt).TotalMilliseconds > CalibrateRetryMs)
+                    if (aimResult.Found && GameProcess?.IsWindowActive == true && (DateTime.Now - _lastCalibrateAttempt).TotalMilliseconds > CalibrateRetryMs)
                     {
                         _lastCalibrateAttempt = DateTime.Now;
                         if (Calibrate()) _isCalibrated = true;
@@ -390,12 +396,12 @@ namespace CS2GameHelper.Features
             try
             {
                 if (GameProcess?.Process == null || GameProcess.ModuleClient == null) return false;
-                var localController = GameProcess.ModuleClient.Read<IntPtr>(Offsets.client_dll.dwLocalPlayerController);
+                var localController = GameProcess.ModuleClient.Read<IntPtr>(Offsets.dwLocalPlayerController);
                 if (localController == IntPtr.Zero) return false;
                 var actionTracking = GameProcess.Read<IntPtr>(
                     IntPtr.Add(localController, Offsets.m_pActionTrackingServices));
                 if (actionTracking == IntPtr.Zero) return false;
-                int currentDamage = GameProcess.Read<int>(
+                float currentDamage = GameProcess.Read<float>(
                     IntPtr.Add(actionTracking, Offsets.m_flTotalRoundDamageDealt));
 
                 // Сначала калибруем (например, после перезахода в раунд damage может сброситься).

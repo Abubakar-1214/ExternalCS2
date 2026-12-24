@@ -66,11 +66,11 @@ public class Entity : EntityBase
 
         // Dormancy is a flag on the game scene node, not on the pawn.
         var sceneNode = gameProcess.Read<IntPtr>(AddressBase + Offsets.m_pGameSceneNode);
-        _dormant = sceneNode != IntPtr.Zero && gameProcess.Read<bool>(sceneNode + Offsets.m_bDormant);
+        _dormant = sceneNode != IntPtr.Zero && gameProcess.Read<byte>(sceneNode + Offsets.m_bDormant) != 0;
 
-        IsSpotted = gameProcess.Process != null && gameProcess.Read<bool>(AddressBase + Offsets.m_entitySpottedState + Offsets.m_bSpotted);
-        IsInScope = gameProcess.Process != null ? gameProcess.Read<int>(AddressBase + Offsets.m_bIsScoped) : 0;
-        FlashAlpha = gameProcess.Process != null ? gameProcess.Read<int>(AddressBase + Offsets.m_flFlashDuration) : 0;
+        IsSpotted = gameProcess.Process != null && gameProcess.Read<byte>(AddressBase + Offsets.m_entitySpottedState + Offsets.m_bSpotted) != 0;
+        IsInScope = gameProcess.Process != null ? gameProcess.Read<byte>(AddressBase + Offsets.m_bIsScoped) : 0;
+        FlashAlpha = gameProcess.Process != null ? (int)gameProcess.Read<float>(AddressBase + Offsets.m_flFlashDuration) : 0;
         Name = gameProcess.Process != null
             ? gameProcess.ReadString(ControllerBase + Offsets.m_iszPlayerName)
             : string.Empty;

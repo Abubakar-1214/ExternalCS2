@@ -42,6 +42,10 @@ public class ModernGraphics : ThreadedServiceBase
     private DateTime _autoHideUntil = DateTime.MinValue;
     private DateTime _lastDiagnosticsUtc = DateTime.MinValue;
     private OverlayMenu? _overlayMenu;
+    private bool _stylesApplied;
+    private bool _surfaceNullLogged;
+    private long _renderedFrames;
+    private int _lastFrameCommands;
 
     // Window styles
     private const int GWL_EXSTYLE = -20;
@@ -49,8 +53,7 @@ public class ModernGraphics : ThreadedServiceBase
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
     private const int WS_EX_NOACTIVATE = unchecked((int)0x08000000);
-    private const uint LWA_ALPHA = 0x02;
-    private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+    private const uint LWA_COLORKEY = 0x01;
 
     private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOMOVE = 0x0002;
@@ -110,19 +113,20 @@ public class ModernGraphics : ThreadedServiceBase
         options.WindowBorder = WindowBorder.Hidden;
         options.IsVisible = true;
         options.TopMost = true;
-        options.TransparentFramebuffer = true;
+        options.TransparentFramebuffer = false;
         options.VSync = false;
 
         var window = Window.Create(options);
 
-        // Сохраняем ссылку для использования в OnWindowLoad
+        // Сохраняем ссылку до Initialize(), чтобы Load-колбэк видел _window.
         var self = this;
         IWindow localWindow = window;
+        _window = window;
 
         window.Load += () =>
         {
             var gl = localWindow.CreateOpenGL();
-            gl.ClearColor(0f, 0f, 0f, 0f);
+            gl.ClearColor(0f, 0f, 0f, 1f);
             gl.Enable(GLEnum.Blend);
             gl.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
             gl.Viewport(0, 0, (uint)localWindow.Size.X, (uint)localWindow.Size.Y);
@@ -131,9 +135,14 @@ public class ModernGraphics : ThreadedServiceBase
 
             var grInterface = GRGlInterface.Create();
             if (grInterface == null || !grInterface.Validate())
+            {
+                Console.WriteLine("[Overlay] ERROR: GRGlInterface creation/validation failed.");
                 throw new InvalidOperationException("GRGlInterface creation failed.");
+            }
 
             var grContext = GRContext.CreateGl(grInterface);
+            if (grContext == null)
+                Console.WriteLine("[Overlay] ERROR: GRContext.CreateGl returned null; Skia GPU rendering unavailable.");
             self._gl = gl;
             self._grInterface = grInterface;
             self._grContext = grContext;
@@ -157,12 +166,22 @@ public class ModernGraphics : ThreadedServiceBase
 
         window.Render += (deltaTime) =>
         {
-            if (self._gl == null || self._surface == null || self._canvas == null) return;
+            if (self._gl == null) return;
+            if (self._surface == null || self._canvas == null)
+            {
+                if (!self._surfaceNullLogged)
+                {
+                    self._surfaceNullLogged = true;
+                    Console.WriteLine("[Overlay] ERROR: render skipped, Skia surface/canvas is null.");
+                }
+                return;
+            }
 
             self._gl.Clear(ClearBufferMask.ColorBufferBit);
             lock (self._renderLock)
             {
-                self._canvas.Clear(SKColors.Transparent);
+                self._canvas.Clear(new SKColor(0, 0, 0));
+                self._lastFrameCommands = self._drawCommands.Count;
                 foreach (var command in self._drawCommands)
                     self.ExecuteDrawCommand(command);
                 self._drawCommands.Clear();
@@ -170,6 +189,7 @@ public class ModernGraphics : ThreadedServiceBase
             self._surface.Flush();
             self._grContext?.Flush();
             self._gl.Flush();
+            self._renderedFrames++;
         };
 
         window.Resize += (newSize) =>
@@ -183,9 +203,6 @@ public class ModernGraphics : ThreadedServiceBase
         };
 
         window.Initialize();
-
-        // Теперь безопасно присвоить
-        _window = window;
         return window;
     }
 
@@ -233,25 +250,31 @@ public class ModernGraphics : ThreadedServiceBase
             var framebufferInfo = new GRGlFramebufferInfo(framebufferId, (uint)GLEnum.Rgba8);
             _renderTarget = new GRBackendRenderTarget(width, height, 0, 8, framebufferInfo);
             _surface = SKSurface.Create(_grContext, _renderTarget, GRSurfaceOrigin.BottomLeft, SKColorType.Rgba8888);
+            if (_surface == null)
+                Console.WriteLine("[Overlay] ERROR: SKSurface.Create returned null.");
         }
         else
         {
-            var info = new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
-            _surface = SKSurface.Create(info);
+            // No GPU Skia context: raster surface never reaches the screen, fail loudly.
+            Console.WriteLine("[Overlay] ERROR: GRContext is null, cannot create GPU Skia surface.");
+            _surface = null;
         }
         _canvas = _surface?.Canvas;
+        _surfaceNullLogged = _surface == null;
     }
 
     private void ApplyWindowStyles()
     {
-    var nativeWin32 = _window?.Native?.Win32;
-    if (!nativeWin32.HasValue) return;
+        var nativeWin32 = _window?.Native?.Win32;
+        if (!nativeWin32.HasValue) return;
         var hwnd = new IntPtr(nativeWin32.Value.Hwnd);
         var exStyle = User32.GetWindowLong(hwnd, GWL_EXSTYLE);
         exStyle |= WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         User32.SetWindowLong(hwnd, GWL_EXSTYLE, exStyle);
-        User32.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-        User32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        // Color-key layered window: pure black pixels are transparent.
+        User32.SetLayeredWindowAttributes(hwnd, 0x000000, 255, LWA_COLORKEY);
+        _stylesApplied = true;
+        Console.WriteLine($"[Overlay] styles applied hwnd=0x{hwnd.ToInt64():X}");
     }
 
     // === КОМАНДЫ ОТРИСОВКИ ===
@@ -431,10 +454,10 @@ public class ModernGraphics : ThreadedServiceBase
         EnsureInitialized();
         _window?.DoEvents();
 
-        // Re-apply layered/transparent styles each frame to avoid state changes
-        // when the window is clicked or activated by the user (this can cause
-        // the layered/transparent flags to be lost on some Windows setups).
-        try { ApplyWindowStyles(); } catch { }
+        if (!_stylesApplied)
+        {
+            try { ApplyWindowStyles(); } catch { }
+        }
 
         // If GL or Skia surface was lost (black screen after activation/click),
         // try to recreate it using the current framebuffer binding.
@@ -498,7 +521,7 @@ public class ModernGraphics : ThreadedServiceBase
             var player = _gameData.Player;
             var entities = _gameData.Entities;
             var alive = entities?.Count(e => e.IsAlive()) ?? 0;
-            Console.WriteLine($"[Status] pid={pid} attached={_gameProcess.IsValid} window={_gameProcess.HasWindow} player={(player != null ? ((nuint)player.AddressBase).ToString("X") : "null")} entities={entities?.Length ?? 0} alive={alive} aimFound={AimBot.LastAimFound} calibrated={AimBot.IsCalibrated} menu={_overlayMenu?.IsVisible ?? false} hooks={_inputHandler.IsHooksInstalled}");
+            Console.WriteLine($"[Status] pid={pid} attached={_gameProcess.IsValid} window={_gameProcess.HasWindow} player={(player != null ? ((nuint)player.AddressBase).ToString("X") : "null")} entities={entities?.Length ?? 0} alive={alive} aimFound={AimBot.LastAimFound} calibrated={AimBot.IsCalibrated} menu={_overlayMenu?.IsVisible ?? false} hooks={_inputHandler.IsHooksInstalled} gr={_grContext != null} surface={_surface != null} canvas={_canvas != null} frames={_renderedFrames} cmds={_lastFrameCommands}");
         }
         catch (Exception ex)
         {
@@ -525,8 +548,7 @@ public class ModernGraphics : ThreadedServiceBase
             }
             if (hwnd != IntPtr.Zero)
             {
-                var topmost = _gameProcess.IsWindowActive ? HWND_TOPMOST : HWND_NOTOPMOST;
-                User32.SetWindowPos(hwnd, topmost, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                User32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
             User32.ClipCursor(IntPtr.Zero);
         }

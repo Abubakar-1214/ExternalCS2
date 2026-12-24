@@ -8,7 +8,7 @@ namespace CS2GameHelper.Features.Aiming
 {
     public class TargetSelector
     {
-        private static readonly string[] AimBonePriority = { "head", "neck", "chest", "pelvis" };
+        private static readonly string[] AimBonePriority = { "head", "neck_0", "spine_2", "pelvis" };
 
         private int _lastTargetId = -1;
         private Vector3 _lastTargetPos = Vector3.Zero;
@@ -31,12 +31,14 @@ namespace CS2GameHelper.Features.Aiming
             foreach (var entity in gameData.Entities.Where(entity =>
                 entity.IsAlive() &&
                 entity.AddressBase != gameData.Player.AddressBase &&
-                entity.Team != gameData.Player.Team &&
-                entity.IsSpotted))
+                entity.Team != gameData.Player.Team))
             {
                 foreach (var bone in AimBonePriority)
                 {
                     if (!entity.BonePos.TryGetValue(bone, out var bonePos)) continue;
+                    if (bonePos == Vector3.Zero ||
+                        !float.IsFinite(bonePos.X) || !float.IsFinite(bonePos.Y) || !float.IsFinite(bonePos.Z))
+                        continue;
 
                     Vector3 predictedPos = bonePos;
                     Vector3 targetVelocity = Vector3.Zero;

@@ -47,7 +47,7 @@ internal class BombTimer(Graphics.ModernGraphics graphics) : ThreadedServiceBase
         if (!_isBombPlanted) return;
 
         // Дополнительная проверка на всякий случай (если флаг не сработал)
-        var isDefused = ReadSafe(() => gameProcess.Read<bool>(_plantedC4 + Offsets.m_bBombDefused), false);
+        var isDefused = ReadSafe(() => gameProcess.Read<byte>(_plantedC4 + Offsets.m_bBombDefused) != 0, false);
         if (isDefused)
         {
             _isBombPlanted = false; // Явно сбрасываем, если флаг дефузации сработал
@@ -57,7 +57,7 @@ internal class BombTimer(Graphics.ModernGraphics graphics) : ThreadedServiceBase
         // Читаем остальные данные
         var c4Blow = ReadSafe(() => gameProcess.Read<float>(_plantedC4 + Offsets.m_flC4Blow), 0f);
         var defuseCountDown = ReadSafe(() => gameProcess.Read<float>(_plantedC4 + Offsets.m_flDefuseCountDown), 0f);
-        _beingDefused = ReadSafe(() => gameProcess.Read<bool>(_plantedC4 + Offsets.m_bBeingDefused), false);
+        _beingDefused = ReadSafe(() => gameProcess.Read<byte>(_plantedC4 + Offsets.m_bBeingDefused) != 0, false);
 
         // Compute times с использованием точного времени
         _timeLeft = c4Blow - _currentServerTime;
