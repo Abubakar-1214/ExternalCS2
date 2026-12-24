@@ -41,6 +41,9 @@ namespace CS2GameHelper.Features
         private static double _anglePerPixelHorizontal = 1;
         private static double _anglePerPixelVertical = 1;
 
+        public static volatile bool LastAimFound;
+        public static volatile bool IsCalibrated;
+
         private readonly CompositeAimProvider _correctionProvider;
         private readonly TargetSelector _targetSelector;
         private readonly UserInputHandler _inputHandler;
@@ -59,12 +62,21 @@ namespace CS2GameHelper.Features
         private int _userMoveCount;
         private DateTime _lastShotTime = DateTime.MinValue;
         private bool _isCalibrated;
+        private DateTime _lastCalibrateAttempt = DateTime.MinValue;
+        private const int CalibrateRetryMs = 3000;
 
         // Контекст прицеливания (для расчёта deltaTime/accel и ConfirmHit).
         private DateTime _lastFrameTime = DateTime.MinValue;
         private Vector3 _lastTargetVelocity = Vector3.Zero;
         private int _lastTargetIdForAccel = -1;
-        private int _aimBotLastDamage;
+        private float _aimBotLastDamage;
+
+        // Последняя применённая коррекция: на следующем кадре измеряем фактическую
+        // угловую ошибку от новой AimDirection и только её отдаём на обучение.
+        private bool _hasPendingOutcome;
+        private AimContext _pendingOutcomeCtx;
+        private Vector3 _pendingDesiredDirection;
+        private Vector3 _pendingAimDirectionBefore;
 
         public AimBot(GameProcess gameProcess, GameData gameData, UserInputHandler inputHandler)
         {
@@ -107,7 +119,13 @@ namespace CS2GameHelper.Features
 
         // Используем UserInputHandler для проверки хоткея (читаем из _config напрямую —
         // чтобы изменение AimBotKey через меню применялось без перезапуска).
-        private bool IsHotKeyDown() => _inputHandler.IsKeyDown(_config.AimBotKey);
+        private bool IsHotKeyDown()
+        {
+            var key = _config.AimBotKey;
+            if (key == Keys.LButton) return _inputHandler.IsLeftMouseDown;
+            if (key == Keys.RButton) return _inputHandler.IsRightMouseDown;
+            return _inputHandler.IsKeyDown(key);
+        }
 
         private static bool TryMouseMoveNew(Point aimPixels)
         {
@@ -129,15 +147,11 @@ namespace CS2GameHelper.Features
                 if (GameProcess == null || !GameProcess.IsValid || GameData?.Player == null || !GameData.Player.IsAlive())
                     return;
 
+                ResolvePendingOutcome();
+
                 var userMoveLen = Math.Sqrt(_inputHandler.LastMouseDelta.X * (double)_inputHandler.LastMouseDelta.X + _inputHandler.LastMouseDelta.Y * (double)_inputHandler.LastMouseDelta.Y);
                 if (userMoveLen > _humanReactThreshold) _lastSuppressed = DateTime.Now;
                 if ((DateTime.Now - _lastSuppressed).TotalMilliseconds < SuppressMs) return;
-
-                if (!_isCalibrated)
-                {
-                    Calibrate();
-                    _isCalibrated = true;
-                }
 
                 if ((DateTime.Now - _lastAiUpdate).TotalMilliseconds > _aimUpdateIntervalMs && _userMoveCount > 0)
                 {
@@ -163,7 +177,19 @@ namespace CS2GameHelper.Features
                 }
 
                 var aimResult = _targetSelector.FindBestTarget(GameData, _dynamicFov);
+                LastAimFound = aimResult.Found;
                 Point aimPixels = Point.Empty;
+
+                if (!_isCalibrated)
+                {
+                    if (aimResult.Found && GameProcess?.IsWindowActive == true && (DateTime.Now - _lastCalibrateAttempt).TotalMilliseconds > CalibrateRetryMs)
+                    {
+                        _lastCalibrateAttempt = DateTime.Now;
+                        if (Calibrate()) _isCalibrated = true;
+                    }
+                    IsCalibrated = _isCalibrated;
+                    return;
+                }
 
                 // === Расчёт фич для AimContext ===
                 var nowFrame = DateTime.UtcNow;
@@ -191,12 +217,16 @@ namespace CS2GameHelper.Features
                     _lastTargetVelocity = Vector3.Zero;
                 }
 
+                var capturedCtx = default(AimContext);
+                var desiredDirection = Vector3.Zero;
+                var aimDirectionBeforeMove = Vector3.Zero;
+
                 if (aimResult.Found)
                 {
                     AimingMath.GetAimAngles(GameData.Player, aimResult.TargetPosition, out _, out var angles);
                     AimingMath.GetAimPixels(angles, _anglePerPixelHorizontal, _anglePerPixelVertical, out aimPixels);
 
-                    var ctx = new AimContext(
+                    capturedCtx = new AimContext(
                         aimResult.Distance,
                         aimResult.TargetPosition,
                         GameData.Player.EyePosition,
@@ -204,7 +234,10 @@ namespace CS2GameHelper.Features
                         deltaTimeMs,
                         aimSpeed,
                         targetAccelMag);
-                    var correction = _correctionProvider.GetCorrection(in ctx);
+                    var correction = _correctionProvider.GetCorrection(in capturedCtx);
+
+                    aimDirectionBeforeMove = GameData.Player.AimDirection;
+                    desiredDirection = (aimResult.TargetPosition - GameData.Player.EyePosition).GetNormalized();
 
                     aimPixels.X = (int)Math.Round(aimPixels.X - correction.X);
                     aimPixels.Y = (int)Math.Round(aimPixels.Y - correction.Y);
@@ -212,6 +245,7 @@ namespace CS2GameHelper.Features
 
                 ApplyHumanizedAimAdjustments(ref aimPixels, aimResult);
 
+                var moveClamped = Math.Abs(aimPixels.X) > 50 || Math.Abs(aimPixels.Y) > 50;
                 aimPixels.X = Math.Max(Math.Min(aimPixels.X, 50), -50);
                 aimPixels.Y = Math.Max(Math.Min(aimPixels.Y, 50), -50);
 
@@ -223,71 +257,48 @@ namespace CS2GameHelper.Features
                 aimPixels.Y = (int)(aimPixels.Y * adapt);
 
                 var shouldWait = false;
+                var shotFired = false;
 
                 if (isAutoMode && aimResult.Found && (DateTime.Now - _lastShotTime).TotalMilliseconds > _minShootIntervalMs)
                 {
                     lock (_stateLock) { _currentState = AimBotState.DownSuppressed; }
-                    shouldWait = TryMouseDown();
+                    shotFired = TryShootTap();
+                    shouldWait = shotFired;
                     _lastShotTime = DateTime.Now;
                 }
                 else if (isManualMode)
                 {
-                    shouldWait = TryMouseDown();
+                    lock (_stateLock) { _currentState = AimBotState.DownSuppressed; }
+                    shotFired = TryShootTap();
+                    shouldWait = shotFired;
                 }
 
-                shouldWait |= TryMouseMoveNew(aimPixels);
+                var moveApplied = TryMouseMoveNew(aimPixels);
+                shouldWait |= moveApplied;
+
+                if (shotFired) _aimTotalCount++;
+
+                // Обучающий пример ставим только если перемещение реально ушло в игру
+                // (не подавлено клампом/адаптацией). Фактическую ошибку после хода
+                // измерим на следующем кадре по AimDirection.
+                if (moveApplied && !moveClamped && aimResult.Found)
+                {
+                    _pendingOutcomeCtx = capturedCtx;
+                    _pendingDesiredDirection = desiredDirection;
+                    _pendingAimDirectionBefore = aimDirectionBeforeMove;
+                    _hasPendingOutcome = true;
+                }
 
                 if (shouldWait) Thread.Sleep(1); // минимальная пауза
 
-                if (aimResult.Found) _aimSuccessCount++;
-
-                // === СБОР ОСТАТКОВ БЕЗ SLEEP ===
-                if (aimResult.Found && GameData?.Player != null)
-                {
-                    // 1. Сохраняем НАПРАВЛЕНИЕ ДО движения мыши
-                    var aimDirectionBefore = GameData.Player.AimDirection;
-
-                    // 2. Вычисляем ЖЕЛАЕМЫЙ вектор взгляда
-                    var desiredDirection = (aimResult.TargetPosition - GameData.Player.EyePosition).GetNormalized();
-
-                    // 3. Вычисляем УГЛОВУЮ ошибку (в радианах)
-                    var horizontalError = desiredDirection.GetSignedAngleTo(aimDirectionBefore, new Vector3(0, 0, 1));
-                    var verticalError = desiredDirection.GetSignedAngleTo(aimDirectionBefore,
-                        Vector3.Cross(desiredDirection, new Vector3(0, 0, 1)).GetNormalized());
-
-                    // 4. Конвертируем ошибку в ПИКСЕЛИ (как если бы мы её компенсировали)
-                    var errorPixelsX = horizontalError / _anglePerPixelHorizontal;
-                    var errorPixelsY = verticalError / _anglePerPixelVertical;
-
-                    // 5. Но мы уже ВЫПОЛНИЛИ коррекцию через aimPixels!
-                    //    Поэтому реальный остаток = ошибка ДО коррекции - то, что мы применили
-                    var appliedCorrectionX = aimPixels.X;
-                    var appliedCorrectionY = aimPixels.Y;
-
-                    var residualX = (float)(errorPixelsX - appliedCorrectionX);
-                    var residualY = (float)(errorPixelsY - appliedCorrectionY);
-
-                    // 6. Добавляем наблюдение (пойдёт в PENDING; промоверится при ConfirmHit)
-                    var obsCtx = new AimContext(
-                        aimResult.Distance,
-                        aimResult.TargetPosition,
-                        GameData.Player.EyePosition,
-                        aimResult.TargetVelocity,
-                        deltaTimeMs,
-                        aimSpeed,
-                        targetAccelMag);
-                    _correctionProvider.AddObservation(in obsCtx, residualX, residualY);
-                }
-
                 // === Детект попадания по дельте урона → ConfirmHit() для обучения ===
-                TryConfirmHitFromDamage();
+                if (TryConfirmHitFromDamage()) _aimSuccessCount++;
 
                 if (!aimResult.Found)
                 {
                     _activeTargetId = -1;
                     _lastTargetLockTime = DateTime.MinValue;
                 }
-                _aimTotalCount++;
             }
             catch (Exception ex)
             {
@@ -295,12 +306,56 @@ namespace CS2GameHelper.Features
             }
         }
 
-        private bool TryMouseDown()
+        /// <summary>
+        /// Замеряет фактическую угловую ошибку после применённого хода мыши
+        /// (на следующем кадре, когда игра обновила AimDirection) и отдаёт её
+        /// провайдеру как остаток. Если направление не изменилось — ход ещё не
+        /// применён/подавлен, такой кадр в обучение не идёт.
+        /// </summary>
+        private void ResolvePendingOutcome()
         {
-            var mouseDown = false;
-            lock (_stateLock) { if (_currentState == AimBotState.DownSuppressed) { mouseDown = true; _currentState = AimBotState.Down; } }
-            if (mouseDown) Utility.MouseLeftDown();
-            return mouseDown;
+            if (!_hasPendingOutcome) return;
+            _hasPendingOutcome = false;
+            if (GameData?.Player == null || !GameData.Player.IsAlive()) return;
+
+            var aimDirectionAfter = GameData.Player.AimDirection;
+            if (Vector3.Dot(aimDirectionAfter, _pendingAimDirectionBefore) > 0.999999f) return;
+
+            var horizontalError = _pendingDesiredDirection.GetSignedAngleTo(aimDirectionAfter, new Vector3(0, 0, 1));
+            var verticalError = _pendingDesiredDirection.GetSignedAngleTo(aimDirectionAfter,
+                Vector3.Cross(_pendingDesiredDirection, new Vector3(0, 0, 1)).GetNormalized());
+
+            var fovRatio = 90.0 / Player.Fov;
+            var residualX = (float)Math.Clamp(horizontalError / _anglePerPixelHorizontal * fovRatio, -50, 50);
+            var residualY = (float)Math.Clamp(verticalError / _anglePerPixelVertical * fovRatio, -50, 50);
+
+            var obsCtx = _pendingOutcomeCtx;
+            _correctionProvider.AddObservation(in obsCtx, residualX, residualY);
+        }
+
+        private bool TryShootTap()
+        {
+            var shouldFire = false;
+            lock (_stateLock)
+            {
+                if (_currentState == AimBotState.DownSuppressed)
+                {
+                    shouldFire = true;
+                    _currentState = AimBotState.Up;
+                }
+            }
+            if (!shouldFire) return false;
+
+            Utility.MouseLeftDown();
+            try
+            {
+                Thread.Sleep(15); // короткое удержание, чтобы игра засчитала выстрел
+            }
+            finally
+            {
+                Utility.MouseLeftUp();
+            }
+            return true;
         }
 
         private void ApplyHumanizedAimAdjustments(ref Point aimPixels, AimTargetResult aimResult)
@@ -336,61 +391,60 @@ namespace CS2GameHelper.Features
             }
         }
 
-        private void TryConfirmHitFromDamage()
+        private bool TryConfirmHitFromDamage()
         {
             try
             {
-                if (GameProcess?.Process == null || GameProcess.ModuleClient == null) return;
-                var localController = GameProcess.ModuleClient.Read<IntPtr>(Offsets.client_dll.dwLocalPlayerController);
-                if (localController == IntPtr.Zero) return;
+                if (GameProcess?.Process == null || GameProcess.ModuleClient == null) return false;
+                var localController = GameProcess.ModuleClient.Read<IntPtr>(Offsets.dwLocalPlayerController);
+                if (localController == IntPtr.Zero) return false;
                 var actionTracking = GameProcess.Read<IntPtr>(
                     IntPtr.Add(localController, Offsets.m_pActionTrackingServices));
-                if (actionTracking == IntPtr.Zero) return;
-                int currentDamage = GameProcess.Read<int>(
+                if (actionTracking == IntPtr.Zero) return false;
+                float currentDamage = GameProcess.Read<float>(
                     IntPtr.Add(actionTracking, Offsets.m_flTotalRoundDamageDealt));
 
                 // Сначала калибруем (например, после перезахода в раунд damage может сброситься).
                 if (currentDamage < _aimBotLastDamage)
                 {
                     _aimBotLastDamage = currentDamage;
-                    return;
+                    return false;
                 }
 
                 if (currentDamage > _aimBotLastDamage)
                 {
                     _correctionProvider.ConfirmHit();
                     _aimBotLastDamage = currentDamage;
+                    return true;
                 }
             }
             catch
             {
                 // Чтение памяти может вернуть мусор — глушим, цикл аим-бота не должен падать.
             }
+            return false;
         }
 
-        private void Calibrate()
+        private bool Calibrate()
         {
-            var horizontalSamples = new[]
+            var horizontalSamples = new List<double>();
+            foreach (var d in new[] { 100, -200, 300 })
             {
-                CalibrationMeasureHorizontalAnglePerPixel(100),
-                CalibrationMeasureHorizontalAnglePerPixel(-200),
-                CalibrationMeasureHorizontalAnglePerPixel(300)
-            }.Where(sample => sample > 0).ToList();
+                var sample = CalibrationMeasureHorizontalAnglePerPixel(d);
+                if (sample > 0) horizontalSamples.Add(sample);
+            }
+            if (horizontalSamples.Count == 0) return false;
 
-            if (horizontalSamples.Count > 0)
-                _anglePerPixelHorizontal = horizontalSamples.Average();
-
-            var verticalSamples = new[]
+            var verticalSamples = new List<double>();
+            foreach (var d in new[] { 60, -120, 180 })
             {
-                CalibrationMeasureVerticalAnglePerPixel(60),
-                CalibrationMeasureVerticalAnglePerPixel(-120),
-                CalibrationMeasureVerticalAnglePerPixel(180)
-            }.Where(sample => sample > 0).ToList();
+                var sample = CalibrationMeasureVerticalAnglePerPixel(d);
+                if (sample > 0) verticalSamples.Add(sample);
+            }
 
-            if (verticalSamples.Count > 0)
-                _anglePerPixelVertical = verticalSamples.Average();
-            else
-                _anglePerPixelVertical = _anglePerPixelHorizontal;
+            _anglePerPixelHorizontal = horizontalSamples.Average();
+            _anglePerPixelVertical = verticalSamples.Count > 0 ? verticalSamples.Average() : _anglePerPixelHorizontal;
+            return true;
         }
 
         private double CalibrationMeasureHorizontalAnglePerPixel(int deltaPixels)
@@ -400,8 +454,10 @@ namespace CS2GameHelper.Features
             var yawStart = AimingMath.GetYaw(GameData.Player.EyeDirection);
             Utility.MouseMove(deltaPixels, 0);
             Thread.Sleep(100);
+            var yawEnd = GameData?.Player != null ? AimingMath.GetYaw(GameData.Player.EyeDirection) : yawStart;
+            Utility.MouseMove(-deltaPixels, 0); // возвращаем прицел обратно (net-zero)
+            Thread.Sleep(50);
             if (GameData?.Player == null) return 0.0;
-            var yawEnd = AimingMath.GetYaw(GameData.Player.EyeDirection);
             return Math.Abs(AimingMath.NormalizeRadians(yawEnd - yawStart)) / Math.Abs(deltaPixels);
         }
 
@@ -412,8 +468,10 @@ namespace CS2GameHelper.Features
             var pitchStart = AimingMath.GetPitch(GameData.Player.EyeDirection);
             Utility.MouseMove(0, deltaPixels);
             Thread.Sleep(100);
+            var pitchEnd = GameData?.Player != null ? AimingMath.GetPitch(GameData.Player.EyeDirection) : pitchStart;
+            Utility.MouseMove(0, -deltaPixels); // возвращаем прицел обратно (net-zero)
+            Thread.Sleep(50);
             if (GameData?.Player == null) return 0.0;
-            var pitchEnd = AimingMath.GetPitch(GameData.Player.EyeDirection);
             return Math.Abs(pitchEnd - pitchStart) / Math.Abs(deltaPixels);
         }
     }

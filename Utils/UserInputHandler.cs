@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Collections.Generic;
 using CS2GameHelper.Core;
 using CS2GameHelper.Core.Data;
@@ -35,12 +36,71 @@ namespace CS2GameHelper.Utils
         private GlobalHook? _mouseHook;
         private GlobalHook? _keyboardHook;
         private int _lastMouseX, _lastMouseY;
+        private readonly Thread _hookThread;
+        private readonly ManualResetEventSlim _hooksReady = new(false);
+        private volatile bool _isDisposed;
+
+        public bool IsHooksInstalled { get; private set; }
 
         public UserInputHandler()
         {
-            _mouseHook = new GlobalHook(HookType.WH_MOUSE_LL, MouseHookCallback);
-            _keyboardHook = new GlobalHook(HookType.WH_KEYBOARD_LL, KeyboardHookCallback);
+            // Низкоуровневые хуки вызываются через очередь сообщений потока,
+            // который их установил, поэтому держим их на выделенном потоке с насосом сообщений.
+            _hookThread = new Thread(HookThreadMain)
+            {
+                Name = "InputHookThread",
+                IsBackground = true
+            };
+            _hookThread.SetApartmentState(ApartmentState.STA);
+            _hookThread.Start();
+            _hooksReady.Wait(2000);
         }
+
+        private void HookThreadMain()
+        {
+            try
+            {
+                _mouseHook = new GlobalHook(HookType.WH_MOUSE_LL, MouseHookCallback);
+                _keyboardHook = new GlobalHook(HookType.WH_KEYBOARD_LL, KeyboardHookCallback);
+                IsHooksInstalled = _mouseHook.HookHandle != IntPtr.Zero && _keyboardHook.HookHandle != IntPtr.Zero;
+                Console.WriteLine($"[Input] hooks installed: mouse={_mouseHook.HookHandle != IntPtr.Zero}, keyboard={_keyboardHook.HookHandle != IntPtr.Zero}");
+            }
+            catch (Exception ex)
+            {
+                IsHooksInstalled = false;
+                Console.WriteLine($"[Input] hook install failed: {ex.Message}");
+            }
+            finally
+            {
+                _hooksReady.Set();
+            }
+
+            var msg = default(User32.MSG);
+            while (!_isDisposed)
+            {
+                while (User32.PeekMessage(out msg, IntPtr.Zero, 0, 0, 1))
+                {
+                    User32.TranslateMessage(ref msg);
+                    User32.DispatchMessage(ref msg);
+                }
+                Thread.Sleep(1);
+            }
+
+            try
+            {
+                _mouseHook?.Dispose();
+                _keyboardHook?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Input] hook dispose failed: {ex.Message}");
+            }
+            _mouseHook = null;
+            _keyboardHook = null;
+        }
+
+        private const uint LlmhfInjected = 0x01;
+        private const uint LlkhfInjected = 0x10;
 
         private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
@@ -48,6 +108,9 @@ namespace CS2GameHelper.Utils
             {
                 var msg = (MouseMessages)wParam;
                 var mouseStruct = Marshal.PtrToStructure<User32.MSLLHOOKSTRUCT>(lParam);
+
+                if ((mouseStruct.Flags & LlmhfInjected) != 0)
+                    return User32.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
 
                 switch (msg)
                 {
@@ -82,9 +145,11 @@ namespace CS2GameHelper.Utils
         {
             if (nCode >= 0)
             {
-                // lParam указывает на KBDLLHOOKSTRUCT, но нам нужен только vkCode (первые 4 байта)
-                var vkCode = Marshal.ReadInt32(lParam);
-                var key = (Keys)vkCode;
+                var keyboardStruct = Marshal.PtrToStructure<User32.KBDLLHOOKSTRUCT>(lParam);
+                if ((keyboardStruct.Flags & LlkhfInjected) != 0)
+                    return User32.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+
+                var key = (Keys)keyboardStruct.VkCode;
                 var msg = (KeyboardMessages)wParam;
 
                 if (msg == KeyboardMessages.WmKeyDown || msg == KeyboardMessages.WmSysKeyDown)
@@ -108,8 +173,10 @@ namespace CS2GameHelper.Utils
 
         public void Dispose()
         {
-            _mouseHook?.Dispose();
-            _keyboardHook?.Dispose();
+            if (_isDisposed) return;
+            _isDisposed = true;
+            try { _hookThread.Join(2000); } catch { }
+            _hooksReady.Dispose();
             _pressedKeys.Clear();
         }
     }

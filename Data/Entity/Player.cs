@@ -69,7 +69,11 @@ public class Player : EntityBase
         if (gameProcess.Process == null)
             throw new ArgumentNullException(nameof(gameProcess.Process), "Process cannot be null.");
 
-        ViewOffset = gameProcess.Read<Vector3>(AddressBase + Offsets.m_vecViewOffset);
+        // CNetworkViewOffsetVector stores its components at +0x10/+0x18/+0x20.
+        ViewOffset = new Vector3(
+            gameProcess.Read<float>(AddressBase + Offsets.m_vecViewOffset + 0x10),
+            gameProcess.Read<float>(AddressBase + Offsets.m_vecViewOffset + 0x18),
+            gameProcess.Read<float>(AddressBase + Offsets.m_vecViewOffset + 0x20));
         EyePosition = Origin + ViewOffset;
         ViewAngles = gameProcess.ModuleClient.Read<Vector3>(Offsets.dwViewAngles);
         AimPunchAngle = ReadAimPunchAngle(gameProcess);

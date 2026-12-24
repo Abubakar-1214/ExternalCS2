@@ -16,15 +16,18 @@ namespace CS2GameHelper.Core
 
         public Vector2 GetCorrection(in AimContext ctx)
         {
+            // Boost-схема: нейросеть учит только остаток после статистической
+            // поправки, поэтому сумматор не удваивает одну и ту же поправку.
             var stat = _stat.GetCorrection(in ctx);
-            var neural = _neural.GetCorrection(in ctx);
-            return stat + neural;
+            var neuralBoost = _neural.GetCorrection(in ctx);
+            return stat + neuralBoost;
         }
 
         public void AddObservation(in AimContext ctx, float residualX, float residualY)
         {
             _stat.AddObservation(in ctx, residualX, residualY);
-            _neural.AddObservation(in ctx, residualX, residualY);
+            var statPrediction = _stat.GetCorrection(in ctx);
+            _neural.AddObservation(in ctx, residualX - statPrediction.X, residualY - statPrediction.Y);
         }
 
         public void ConfirmHit()

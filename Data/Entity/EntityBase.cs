@@ -71,9 +71,10 @@ public abstract class EntityBase
         if (gameProcess.Process == null)
             throw new ArgumentNullException(nameof(gameProcess.Process), "Process cannot be null.");
 
-        LifeState = gameProcess.Read<bool>(AddressBase + Offsets.m_lifeState);
+        // m_lifeState is uint8: 0 = alive, 1 = dying, 2 = dead.
+        LifeState = gameProcess.Read<byte>(AddressBase + Offsets.m_lifeState) == 0;
         Health = gameProcess.Read<int>(AddressBase + Offsets.m_iHealth);
-        Team = gameProcess.Read<int>(AddressBase + Offsets.m_iTeamNum).ToTeam();
+        Team = ((int)gameProcess.Read<byte>(AddressBase + Offsets.m_iTeamNum)).ToTeam();
 
         // The world position lives on the game scene node, not on the pawn.
         var sceneNode = gameProcess.Read<IntPtr>(AddressBase + Offsets.m_pGameSceneNode);
@@ -87,14 +88,14 @@ public abstract class EntityBase
         // Helmet / defuser live on the item-services object.
         var itemServices = gameProcess.Read<IntPtr>(AddressBase + Offsets.m_pItemServices);
         HasHelmet = itemServices != IntPtr.Zero &&
-                    gameProcess.Read<bool>(itemServices + Offsets.m_bHasHelmet);
+                    gameProcess.Read<byte>(itemServices + Offsets.m_bHasHelmet) != 0;
 
         // "Spotted" is a bit inside the embedded EntitySpottedState_t structure.
-        IsVisible = gameProcess.Read<bool>(
-            AddressBase + Offsets.m_entitySpottedState + Offsets.m_bSpotted);
+        IsVisible = gameProcess.Read<byte>(
+            AddressBase + Offsets.m_entitySpottedState + Offsets.m_bSpotted) != 0;
 
         Flags = (EntityFlags)gameProcess.Read<int>(AddressBase + Offsets.m_fFlags);
-        IsDefusing = gameProcess.Read<bool>(AddressBase + Offsets.m_bBeingDefused);
+        IsDefusing = gameProcess.Read<byte>(AddressBase + Offsets.m_bBeingDefused) != 0;
 
         // ViewAngle (углы камеры)
         try
@@ -120,7 +121,7 @@ public abstract class EntityBase
                 var rawIndex = gameProcess.Read<ushort>(weaponIndexAddress);
                 WeaponIndex = rawIndex;
 
-                IsReloading = gameProcess.Read<bool>(CurrentWeapon + Offsets.m_bInReload);
+                IsReloading = gameProcess.Read<byte>(CurrentWeapon + Offsets.m_bInReload) != 0;
 
                 var name = Enum.GetName(typeof(WeaponIndexes), WeaponIndex);
                 CurrentWeaponName = string.IsNullOrEmpty(name) ? $"weapon_{WeaponIndex}" : name;
