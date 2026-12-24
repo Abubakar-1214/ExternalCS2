@@ -23,8 +23,6 @@ namespace CS2GameHelper.Features
         private const int SuppressMs = 200;
         private const int UserMouseDeltaResetMs = 50;
         private const int AimEventWindowMs = 1000;
-        private const int MaxAimPixelsPerFrame = 250;
-        private const int MaxMouseMovePixels = 500;
 
         private readonly ConfigManager _config = ConfigManager.Load();
         private readonly object _stateLock = new();
@@ -121,7 +119,7 @@ namespace CS2GameHelper.Features
         private static bool TryMouseMoveNew(Point aimPixels)
         {
             if (aimPixels.X == 0 && aimPixels.Y == 0) return false;
-            if (Math.Abs(aimPixels.X) > MaxMouseMovePixels || Math.Abs(aimPixels.Y) > MaxMouseMovePixels) return false;
+            if (Math.Abs(aimPixels.X) > 100 || Math.Abs(aimPixels.Y) > 100) return false;
             Utility.WindMouseMove(aimPixels.X, aimPixels.Y, G_0: 9.0, W_0: 3.0, M_0: 15.0, D_0: 12.0);
             return true;
         }
@@ -230,19 +228,16 @@ namespace CS2GameHelper.Features
 
                 ApplyHumanizedAimAdjustments(ref aimPixels, aimResult);
 
-                var moveClamped = Math.Abs(aimPixels.X) > MaxAimPixelsPerFrame || Math.Abs(aimPixels.Y) > MaxAimPixelsPerFrame;
-                aimPixels.X = Math.Clamp(aimPixels.X, -MaxAimPixelsPerFrame, MaxAimPixelsPerFrame);
-                aimPixels.Y = Math.Clamp(aimPixels.Y, -MaxAimPixelsPerFrame, MaxAimPixelsPerFrame);
+                var moveClamped = Math.Abs(aimPixels.X) > 50 || Math.Abs(aimPixels.Y) > 50;
+                aimPixels.X = Math.Max(Math.Min(aimPixels.X, 50), -50);
+                aimPixels.Y = Math.Max(Math.Min(aimPixels.Y, 50), -50);
 
                 var adapt = _aiAggressiveness;
                 if ((DateTime.Now - _inputHandler.LastMouseMoveTime).TotalMilliseconds < UserMouseDeltaResetMs)
                     adapt *= 0.5;
-                // Плавность из настроек/динамики: чем выше значение, тем меньше шаг за кадр.
-                var smoothingGain = 1.0 / Math.Clamp(_dynamicSmoothing, 1.0, 10.0);
-                var frameGain = adapt * smoothingGain;
 
-                aimPixels.X = (int)Math.Round(aimPixels.X * frameGain);
-                aimPixels.Y = (int)Math.Round(aimPixels.Y * frameGain);
+                aimPixels.X = (int)(aimPixels.X * adapt);
+                aimPixels.Y = (int)(aimPixels.Y * adapt);
 
                 var shouldWait = false;
                 var shotFired = false;
@@ -313,8 +308,8 @@ namespace CS2GameHelper.Features
                 Vector3.Cross(_pendingDesiredDirection, new Vector3(0, 0, 1)).GetNormalized());
 
             var fovRatio = 90.0 / Player.Fov;
-            var residualX = (float)Math.Clamp(horizontalError / _anglePerPixelHorizontal * fovRatio, -MaxAimPixelsPerFrame, MaxAimPixelsPerFrame);
-            var residualY = (float)Math.Clamp(verticalError / _anglePerPixelVertical * fovRatio, -MaxAimPixelsPerFrame, MaxAimPixelsPerFrame);
+            var residualX = (float)Math.Clamp(horizontalError / _anglePerPixelHorizontal * fovRatio, -50, 50);
+            var residualY = (float)Math.Clamp(verticalError / _anglePerPixelVertical * fovRatio, -50, 50);
 
             var obsCtx = _pendingOutcomeCtx;
             _correctionProvider.AddObservation(in obsCtx, residualX, residualY);
