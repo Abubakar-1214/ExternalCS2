@@ -15,10 +15,11 @@ public sealed class Program : IDisposable
     private readonly GameData _gameData;
     private readonly UserInputHandler _inputHandler; // ← ЕДИНЫЙ ИСТОЧНИК ВВОДА
     private readonly ModernGraphics _graphics;
-    private readonly TriggerBot _triggerBot;
-    private readonly AimBot _aimBot;
-    private readonly BombTimer _bombTimer;
-    private readonly VoteTeller _voteTeller;
+    private TriggerBot? _triggerBot;
+    private AimBot? _aimBot;
+    private BombTimer? _bombTimer;
+    private VoteTeller? _voteTeller;
+    private Keys _appliedTriggerBotKey;
     private readonly ConfigManager _config;
     private bool _disposed;
 
@@ -40,28 +41,79 @@ public sealed class Program : IDisposable
         _graphics = new ModernGraphics(_gameProcess, _gameData, _inputHandler, _config);
         _graphics.Start();
 
-        _triggerBot = new TriggerBot(_gameProcess, _gameData, _inputHandler);
+        SyncServices();
+    }
+
+    /// <summary>
+    /// Reconciles the running service threads with the live config so menu toggles
+    /// take effect immediately (start/stop) without restarting the app.
+    /// </summary>
+    public void SyncServices()
+    {
+        if (_disposed) return;
+
+        if (_triggerBot != null && _appliedTriggerBotKey != _config.TriggerBotKey)
+        {
+            _triggerBot.Dispose();
+            _triggerBot = null;
+        }
         if (_config.TriggerBot)
         {
-            _triggerBot.Start();
+            if (_triggerBot == null)
+            {
+                _triggerBot = new TriggerBot(_gameProcess, _gameData, _inputHandler);
+                _appliedTriggerBotKey = _config.TriggerBotKey;
+                _triggerBot.Start();
+            }
+        }
+        else if (_triggerBot != null)
+        {
+            _triggerBot.Dispose();
+            _triggerBot = null;
         }
 
-        _aimBot = new AimBot(_gameProcess, _gameData, _inputHandler); // ← передаём inputHandler
         if (_config.AimBot)
         {
-            _aimBot.Start();
+            if (_aimBot == null)
+            {
+                _aimBot = new AimBot(_gameProcess, _gameData, _inputHandler); // ← передаём inputHandler
+                _aimBot.Start();
+            }
+        }
+        else if (_aimBot != null)
+        {
+            _aimBot.Dispose();
+            _aimBot = null;
+            AimBot.LastAimFound = false;
+            AimBot.IsCalibrated = false;
         }
 
-        _bombTimer = new BombTimer(_graphics);
         if (_config.BombTimer)
         {
-            _bombTimer.Start();
+            if (_bombTimer == null)
+            {
+                _bombTimer = new BombTimer(_graphics);
+                _bombTimer.Start();
+            }
+        }
+        else if (_bombTimer != null)
+        {
+            _bombTimer.Dispose();
+            _bombTimer = null;
         }
 
-        _voteTeller = new VoteTeller(_gameProcess);
         if (_config.VoteTeller.Enabled)
         {
-            _voteTeller.Start();
+            if (_voteTeller == null)
+            {
+                _voteTeller = new VoteTeller(_gameProcess);
+                _voteTeller.Start();
+            }
+        }
+        else if (_voteTeller != null)
+        {
+            _voteTeller.Dispose();
+            _voteTeller = null;
         }
     }
 
@@ -118,8 +170,11 @@ public sealed class Program : IDisposable
         consoleThread.IsBackground = true;
         consoleThread.Start();
 
-        // Main application loop — блокируемся на токене вместо busy-wait sleep
-        runCts.Token.WaitHandle.WaitOne();
+        // Main application loop — периодически применяем изменения конфига из меню
+        while (!runCts.Token.WaitHandle.WaitOne(100))
+        {
+            program.SyncServices();
+        }
 
         // Аккуратно дожидаемся завершения консольного потока.
         consoleThread.Join(TimeSpan.FromSeconds(1));

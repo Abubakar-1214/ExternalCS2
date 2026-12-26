@@ -1,7 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Threading;
-using System.Collections.Generic;
+using System.Collections.Concurrent;
 using CS2GameHelper.Core;
 using CS2GameHelper.Core.Data;
 using Point = System.Drawing.Point;
@@ -14,7 +14,11 @@ namespace CS2GameHelper.Utils
         WmLButtonDown = 0x0201,
         WmLButtonUp = 0x0202,
         WmRButtonDown = 0x0204,
-        WmRButtonUp = 0x0205
+        WmRButtonUp = 0x0205,
+        WmMButtonDown = 0x0207,
+        WmMButtonUp = 0x0208,
+        WmXButtonDown = 0x020B,
+        WmXButtonUp = 0x020C
     }
 
     public enum KeyboardMessages
@@ -32,7 +36,7 @@ namespace CS2GameHelper.Utils
         public bool IsLeftMouseDown { get; private set; }
         public bool IsRightMouseDown { get; private set; }
 
-        private readonly HashSet<Keys> _pressedKeys = new();
+        private readonly ConcurrentDictionary<Keys, byte> _pressedKeys = new();
         private GlobalHook? _mouseHook;
         private GlobalHook? _keyboardHook;
         private int _lastMouseX, _lastMouseY;
@@ -125,15 +129,33 @@ namespace CS2GameHelper.Utils
 
                     case MouseMessages.WmLButtonDown:
                         IsLeftMouseDown = true;
+                        _pressedKeys[Keys.LButton] = 0;
                         break;
                     case MouseMessages.WmLButtonUp:
                         IsLeftMouseDown = false;
+                        _pressedKeys.TryRemove(Keys.LButton, out _);
                         break;
                     case MouseMessages.WmRButtonDown:
                         IsRightMouseDown = true;
+                        _pressedKeys[Keys.RButton] = 0;
                         break;
                     case MouseMessages.WmRButtonUp:
                         IsRightMouseDown = false;
+                        _pressedKeys.TryRemove(Keys.RButton, out _);
+                        break;
+                    case MouseMessages.WmMButtonDown:
+                        _pressedKeys[Keys.MButton] = 0;
+                        break;
+                    case MouseMessages.WmMButtonUp:
+                        _pressedKeys.TryRemove(Keys.MButton, out _);
+                        break;
+                    case MouseMessages.WmXButtonDown:
+                    case MouseMessages.WmXButtonUp:
+                        var xButton = (mouseStruct.MouseData >> 16) == 2 ? Keys.XButton2 : Keys.XButton1;
+                        if (msg == MouseMessages.WmXButtonDown)
+                            _pressedKeys[xButton] = 0;
+                        else
+                            _pressedKeys.TryRemove(xButton, out _);
                         break;
                 }
             }
@@ -154,11 +176,11 @@ namespace CS2GameHelper.Utils
 
                 if (msg == KeyboardMessages.WmKeyDown || msg == KeyboardMessages.WmSysKeyDown)
                 {
-                    _pressedKeys.Add(key);
+                    _pressedKeys[key] = 0;
                 }
                 else if (msg == KeyboardMessages.WmKeyUp || msg == KeyboardMessages.WmSysKeyUp)
                 {
-                    _pressedKeys.Remove(key);
+                    _pressedKeys.TryRemove(key, out _);
                 }
             }
 
@@ -168,7 +190,7 @@ namespace CS2GameHelper.Utils
         // 🔑 ЭТОТ МЕТОД БЫЛ ГЛАВНЫМ — ТЕПЕРЬ ОН РАБОТАЕТ!
         public bool IsKeyDown(Keys key)
         {
-            return _pressedKeys.Contains(key);
+            return _pressedKeys.ContainsKey(key);
         }
 
         public void Dispose()

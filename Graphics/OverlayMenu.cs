@@ -223,51 +223,51 @@ namespace CS2GameHelper.Graphics
                 _lastKeyPress = now;
             }
             
-            if (_inputHandler.IsKeyDown(Keys.Left))
+            if (!_isInSubMenu)
             {
-                _selectedCategory = Math.Max(0, _selectedCategory - 1);
-                _selectedItem = 0;
-                _selectedSubItem = 0;
-                _isInSubMenu = false;
-                _lastKeyPress = now;
-            }
-            
-            if (_inputHandler.IsKeyDown(Keys.Right))
-            {
-                _selectedCategory = Math.Min(_categories.Count - 1, _selectedCategory + 1);
-                _selectedItem = 0;
-                _selectedSubItem = 0;
-                _isInSubMenu = false;
-                _lastKeyPress = now;
+                if (_inputHandler.IsKeyDown(Keys.Left))
+                {
+                    _selectedCategory = Math.Max(0, _selectedCategory - 1);
+                    _selectedItem = 0;
+                    _selectedSubItem = 0;
+                    _lastKeyPress = now;
+                }
+                
+                if (_inputHandler.IsKeyDown(Keys.Right))
+                {
+                    _selectedCategory = Math.Min(_categories.Count - 1, _selectedCategory + 1);
+                    _selectedItem = 0;
+                    _selectedSubItem = 0;
+                    _lastKeyPress = now;
+                }
             }
             
             if (_inputHandler.IsKeyDown(Keys.Return) || _inputHandler.IsKeyDown(Keys.Space))
             {
-                var currentCategory = _categories[_selectedCategory];
-                var currentItem = currentCategory.Items[_selectedItem];
-                
-                if (currentItem is SubMenuItem subItem && !_isInSubMenu)
+                var activeItem = GetActiveItem();
+                if (activeItem is SubMenuItem && !_isInSubMenu)
                 {
                     _isInSubMenu = true;
                     _selectedSubItem = 0;
+                    _lastKeyPress = now;
                 }
-                else if (currentItem is ToggleMenuItem toggleItem)
+                else if (activeItem is ToggleMenuItem toggleItem)
                 {
                     toggleItem.Toggle();
                     _lastKeyPress = now;
                 }
-                else if (currentItem is KeybindMenuItem keybindItem)
+                else if (activeItem is KeybindMenuItem)
                 {
                     _editingValue = true;
                     _editBuffer = "Press any key...";
                     _lastKeyPress = now;
                 }
-                else if (currentItem is SliderMenuItem sliderItem)
+                else if (activeItem is SliderMenuItem sliderItem)
                 {
                     sliderItem.Increment();
                     _lastKeyPress = now;
                 }
-                else if (currentItem is ActionMenuItem actionItem)
+                else if (activeItem is ActionMenuItem actionItem)
                 {
                     actionItem.Invoke();
                     _lastKeyPress = now;
@@ -315,6 +315,20 @@ namespace CS2GameHelper.Graphics
             }
         }
         
+        private MenuItem? GetActiveItem()
+        {
+            var currentCategory = _categories[_selectedCategory];
+            if (_isInSubMenu)
+            {
+                var subItems = GetCurrentSubItems();
+                if (_selectedSubItem < 0 || _selectedSubItem >= subItems.Count) return null;
+                return subItems[_selectedSubItem];
+            }
+
+            if (_selectedItem < 0 || _selectedItem >= currentCategory.Items.Count) return null;
+            return currentCategory.Items[_selectedItem];
+        }
+
         private void HandleValueEditing(DateTime now)
         {
             // Check for any key press except modifiers
