@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.Numerics;
 using System.Threading;
 using CS2GameHelper.Core;
@@ -23,10 +24,15 @@ namespace CS2GameHelper.Features
         private const int SuppressMs = 200;
         private const int UserMouseDeltaResetMs = 50;
         private const int AimEventWindowMs = 1000;
+        private const int ConfigReloadCheckMs = 500;
+        private const string ConfigFilePath = "config.json";
 
         private readonly ConfigManager _config = ConfigManager.Load();
         private readonly object _stateLock = new();
         private readonly Random _humanizationRandom;
+        private DateTime _lastConsumedMouseMoveTime = DateTime.MinValue;
+        private DateTime _lastConfigWriteUtc = DateTime.MinValue;
+        private DateTime _lastConfigCheckUtc = DateTime.MinValue;
 
         // Кэшированные параметры настройки (читаются через _config.AimBotTuning).
         private readonly double _humanReactThreshold;
@@ -100,6 +106,7 @@ namespace CS2GameHelper.Features
 
             _correctionProvider = new CompositeAimProvider();
             _targetSelector = new TargetSelector();
+            _lastConfigWriteUtc = TryGetConfigWriteUtc();
             Console.WriteLine("[AimBot] Initialized with composite correction and shared input handler.");
         }
 
@@ -115,6 +122,32 @@ namespace CS2GameHelper.Features
             // otherwise hooks are unhooked while other features still need them and
             // Program.Dispose triggers a redundant unhook/finalizer pass.
             base.Dispose();
+        }
+
+        // Меню меняет свой экземпляр ConfigManager и сохраняет config.json, а у AimBot
+        // своя копия — поэтому следим за файлом и подхватываем изменения (ключ, авто-стрельба).
+        private void ReloadConfigIfChanged()
+        {
+            var now = DateTime.UtcNow;
+            if ((now - _lastConfigCheckUtc).TotalMilliseconds < ConfigReloadCheckMs) return;
+            _lastConfigCheckUtc = now;
+
+            var writeTime = TryGetConfigWriteUtc();
+            if (writeTime == DateTime.MinValue || writeTime == _lastConfigWriteUtc) return;
+            _lastConfigWriteUtc = writeTime;
+            _config.ReloadInPlace();
+        }
+
+        private static DateTime TryGetConfigWriteUtc()
+        {
+            try
+            {
+                return File.Exists(ConfigFilePath) ? File.GetLastWriteTimeUtc(ConfigFilePath) : DateTime.MinValue;
+            }
+            catch
+            {
+                return DateTime.MinValue;
+            }
         }
 
         // Используем UserInputHandler для проверки хоткея (читаем из _config напрямую —
@@ -137,6 +170,13 @@ namespace CS2GameHelper.Features
 
         protected override void FrameAction()
         {
+            ReloadConfigIfChanged();
+            if (!_config.AimBot)
+            {
+                LastAimFound = false;
+                return;
+            }
+
             bool isManualMode = IsHotKeyDown();
             bool isAutoMode = _config.AimBotAutoShoot;
 
@@ -149,7 +189,15 @@ namespace CS2GameHelper.Features
 
                 ResolvePendingOutcome();
 
-                var userMoveLen = Math.Sqrt(_inputHandler.LastMouseDelta.X * (double)_inputHandler.LastMouseDelta.X + _inputHandler.LastMouseDelta.Y * (double)_inputHandler.LastMouseDelta.Y);
+                // LastMouseDelta в UserInputHandler не сбрасывается после движения,
+                // поэтому учитываем только свежее (ещё не обработанное) событие мыши.
+                var userMoveLen = 0.0;
+                var lastMouseMoveTime = _inputHandler.LastMouseMoveTime;
+                if (lastMouseMoveTime != DateTime.MinValue && lastMouseMoveTime > _lastConsumedMouseMoveTime)
+                {
+                    _lastConsumedMouseMoveTime = lastMouseMoveTime;
+                    userMoveLen = Math.Sqrt(_inputHandler.LastMouseDelta.X * (double)_inputHandler.LastMouseDelta.X + _inputHandler.LastMouseDelta.Y * (double)_inputHandler.LastMouseDelta.Y);
+                }
                 if (userMoveLen > _humanReactThreshold) _lastSuppressed = DateTime.Now;
                 if ((DateTime.Now - _lastSuppressed).TotalMilliseconds < SuppressMs) return;
 
@@ -196,9 +244,7 @@ namespace CS2GameHelper.Features
                 float deltaTimeMs = _lastFrameTime == DateTime.MinValue ? 16f
                     : (float)Math.Clamp((nowFrame - _lastFrameTime).TotalMilliseconds, 1.0, 100.0);
                 _lastFrameTime = nowFrame;
-                float aimSpeed = (float)Math.Sqrt(
-                    _inputHandler.LastMouseDelta.X * (double)_inputHandler.LastMouseDelta.X +
-                    _inputHandler.LastMouseDelta.Y * (double)_inputHandler.LastMouseDelta.Y);
+                float aimSpeed = (float)userMoveLen;
 
                 float targetAccelMag = 0f;
                 if (aimResult.Found)
@@ -257,24 +303,20 @@ namespace CS2GameHelper.Features
                 aimPixels.Y = (int)(aimPixels.Y * adapt);
 
                 var shouldWait = false;
-                var shotFired = false;
 
-                if (isAutoMode && aimResult.Found && (DateTime.Now - _lastShotTime).TotalMilliseconds > _minShootIntervalMs)
-                {
-                    lock (_stateLock) { _currentState = AimBotState.DownSuppressed; }
-                    shotFired = TryShootTap();
-                    shouldWait = shotFired;
-                    _lastShotTime = DateTime.Now;
-                }
-                else if (isManualMode)
-                {
-                    lock (_stateLock) { _currentState = AimBotState.DownSuppressed; }
-                    shotFired = TryShootTap();
-                    shouldWait = shotFired;
-                }
-
+                // Сначала доводим прицел, затем стреляем: иначе первый тап уходит
+                // в позицию до перемещения мыши.
                 var moveApplied = TryMouseMoveNew(aimPixels);
                 shouldWait |= moveApplied;
+
+                var shotFired = false;
+                if ((isAutoMode || isManualMode) && aimResult.Found && (DateTime.Now - _lastShotTime).TotalMilliseconds > _minShootIntervalMs)
+                {
+                    lock (_stateLock) { _currentState = AimBotState.DownSuppressed; }
+                    shotFired = TryShootTap();
+                    shouldWait |= shotFired;
+                    _lastShotTime = DateTime.Now;
+                }
 
                 if (shotFired) _aimTotalCount++;
 
