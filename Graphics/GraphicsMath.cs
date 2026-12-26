@@ -45,8 +45,15 @@ public static class GraphicsMath
 
     public static Vector3 Transform(this Matrix4x4 matrix, Vector3 value)
     {
-        var wInv = 1.0 / (matrix.M14 * value.X + matrix.M24 * value.Y +
-                          matrix.M34 * value.Z + matrix.M44);
+        var w = matrix.M14 * value.X + matrix.M24 * value.Y +
+                matrix.M34 * value.Z + matrix.M44;
+
+        // Points at or behind the camera plane have w <= 0; dividing by it flips the
+        // projection onto the screen and would otherwise pass the z < 1 on-screen test.
+        if (w <= 0.0)
+            return new Vector3(float.NaN, float.NaN, 2.0f);
+
+        var wInv = 1.0 / w;
 
         return new Vector3(
             (float)((matrix.M11 * value.X + matrix.M21 * value.Y +

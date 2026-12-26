@@ -38,6 +38,7 @@ public class ModernGraphics : ThreadedServiceBase
     private readonly object _renderLock = new();
     private readonly ConfigManager _config;
     private bool _overlayVisible = true;
+    private bool _autoHidden;
     private bool _lastF11 = false;
     private DateTime _autoHideUntil = DateTime.MinValue;
     private DateTime _lastDiagnosticsUtc = DateTime.MinValue;
@@ -376,8 +377,20 @@ public class ModernGraphics : ThreadedServiceBase
     {
         for (int i = 0; i < text.Length; i++)
         {
-            int cp = char.ConvertToUtf32(text, i);
-            if (char.IsHighSurrogate(text[i])) i++;
+            int cp;
+            if (char.IsHighSurrogate(text[i]) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
+            {
+                cp = char.ConvertToUtf32(text[i], text[i + 1]);
+                i++;
+            }
+            else if (char.IsSurrogate(text[i]))
+            {
+                continue;
+            }
+            else
+            {
+                cp = text[i];
+            }
             if ((cp >= 0x1F300 && cp <= 0x1FAFF) ||
                 (cp >= 0x1F600 && cp <= 0x1F64F) ||
                 (cp >= 0x2600 && cp <= 0x26FF) ||
@@ -495,13 +508,20 @@ public class ModernGraphics : ThreadedServiceBase
         if (altDown && zDown)
         {
             _autoHideUntil = DateTime.UtcNow.AddMilliseconds(1000);
-            SetOverlayVisible(false);
+            if (!_autoHidden)
+            {
+                _autoHidden = true;
+                SetOverlayVisible(false);
+            }
         }
 
-        if (_autoHideUntil <= DateTime.UtcNow && !_overlayVisible)
+        if (_autoHidden && _autoHideUntil <= DateTime.UtcNow)
         {
-            SetOverlayVisible(true);
-            _overlayVisible = true;
+            _autoHidden = false;
+            if (_overlayVisible)
+            {
+                SetOverlayVisible(true);
+            }
         }
 
         RenderFrame(_gameProcess.IsValid, _gameProcess.HasWindow);
@@ -550,7 +570,6 @@ public class ModernGraphics : ThreadedServiceBase
             {
                 User32.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
-            User32.ClipCursor(IntPtr.Zero);
         }
         catch { /* ignore */ }
     }
