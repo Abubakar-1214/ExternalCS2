@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net8.0-windows</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <PlatformTarget>x64</PlatformTarget>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <StartupObject>LiveDiagnostics.Program</StartupObject>
+        <!-- Keep build output out of Tests/LiveDiagnostics so the main project's default
+             **/*.cs glob never compiles this tool's generated AssemblyInfo files. -->
+        <IntermediateOutputPath>$(MSBuildThisFileDirectory)..\..\obj\LiveDiagnostics\$(Configuration)\</IntermediateOutputPath>
+        <OutputPath>$(MSBuildThisFileDirectory)..\..\bin\LiveDiagnostics\$(Configuration)\</OutputPath>
+    </PropertyGroup>
+
+</Project>
