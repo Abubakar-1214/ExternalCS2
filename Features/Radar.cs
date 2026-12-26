@@ -42,16 +42,20 @@ public static class Radar
         float centerY = radarCfg.Y + radarCfg.Size / 2f;
         float radius = radarCfg.Size / 2f;
 
+        // The overlay window is color-keyed (pure black pixels are transparent and
+        // premultiplied alpha just darkens the pixel instead of blending), so the
+        // radar has to use opaque colours: a translucent black background becomes
+        // invisible and translucent lines turn near-black.
         // === Фон радара ===
-        graphics.DrawCircleFilled(centerX, centerY, radius, ToUintColor(SkiaSharp.SKColors.Black.WithAlpha(160)));
-        graphics.DrawCircleOutline(centerX, centerY, radius, ToUintColor(SkiaSharp.SKColors.White.WithAlpha(100)));
+        graphics.DrawCircleFilled(centerX, centerY, radius, ToUintColor(new SkiaSharp.SKColor(20, 20, 20)));
+        graphics.DrawCircleOutline(centerX, centerY, radius, ToUintColor(SkiaSharp.SKColors.White));
 
         // === Сетка и метки (статичные, север вверху) ===
-        var gray = ToUintColor(SkiaSharp.SKColors.Gray.WithAlpha(80));
+        var gray = ToUintColor(new SkiaSharp.SKColor(110, 110, 110));
         graphics.DrawLine(gray, new Vector2(radarCfg.X, centerY), new Vector2(radarCfg.X + radarCfg.Size, centerY));
         graphics.DrawLine(gray, new Vector2(centerX, radarCfg.Y), new Vector2(centerX, radarCfg.Y + radarCfg.Size));
 
-        var labelColor = ToUintColor(SkiaSharp.SKColors.White.WithAlpha(180));
+        var labelColor = ToUintColor(SkiaSharp.SKColors.White);
         graphics.DrawText("N", centerX, radarCfg.Y + 10, labelColor, fontSize: 12);
         graphics.DrawText("S", centerX, radarCfg.Y + radarCfg.Size - 15, labelColor, fontSize: 12);
         graphics.DrawText("W", radarCfg.X + 10, centerY, labelColor, fontSize: 12);
@@ -114,16 +118,16 @@ public static class Radar
 
             // Игрок
             graphics.DrawCircleFilled(x, y, 3.5f, playerColor);
-            graphics.DrawCircleOutline(x, y, 3.5f, ToUintColor(SkiaSharp.SKColors.White.WithAlpha(200)));
+            graphics.DrawCircleOutline(x, y, 3.5f, ToUintColor(SkiaSharp.SKColors.White));
 
             // Направление взгляда противника
             if (radarCfg.ShowDirectionArrow && entity.ViewAngle.HasValue)
             {
-                // Угол противника тоже нужно скорректировать
-                float entityYawRad = (entity.ViewAngle.Value.Y + 90f) * MathF.PI / 180f;
-                
-                // Угол стрелки на радаре (учитываем вращение радара)
-                float arrowYawRad = entityYawRad - playerYawRad;
+                float entityYawRad = entity.ViewAngle.Value.Y * MathF.PI / 180f;
+
+                // Радар повёрнут на (90° - playerYawRad), поэтому направление противника
+                // на экране равно (yaw игрока - yaw противника).
+                float arrowYawRad = (MathF.PI / 2f) - playerYawRad - entityYawRad;
 
                 float arrowX = x + MathF.Sin(arrowYawRad) * 7f;
                 float arrowY = y - MathF.Cos(arrowYawRad) * 7f;
