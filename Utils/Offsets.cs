@@ -1,7 +1,9 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Dynamic;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 
@@ -265,7 +267,81 @@ public abstract class Offsets
         destData.m_flDeathInfoTime = GetField(classes, "C_CSPlayerPawn", "m_flDeathInfoTime");
 
         UpdateStaticFields(destData);
+        dwEntityList = ValidateEntityListOffset(dwEntityList);
         Console.WriteLine("[Offsets] Successfully loaded.");
+    }
+
+    /// <summary>
+    /// Upstream dumps occasionally lag the running game build for the entity
+    /// list global: the dumped offset then points into code, every entity
+    /// resolves to garbage and IsAlive() rejects the whole list. Verify the
+    /// pointer against the live process and fall back to a nearby scan when
+    /// it no longer looks like an entity list.
+    /// </summary>
+    private static int ValidateEntityListOffset(int dumpedOffset)
+    {
+        try
+        {
+            var processes = Process.GetProcessesByName("cs2");
+            try
+            {
+                var process = processes.FirstOrDefault(p => !p.HasExited);
+                if (process == null) return dumpedOffset;
+
+                var client = process.Modules.OfType<ProcessModule>().FirstOrDefault(m =>
+                    string.Equals(m.ModuleName, "client.dll", StringComparison.OrdinalIgnoreCase));
+                if (client == null) return dumpedOffset;
+
+                var handle = process.Handle;
+                if (LooksLikeEntityList(handle, client.BaseAddress, client.ModuleMemorySize, dumpedOffset))
+                    return dumpedOffset;
+
+                for (var delta = 8; delta <= 0x400; delta += 8)
+                {
+                    foreach (var candidate in new[] { dumpedOffset - delta, dumpedOffset + delta })
+                    {
+                        if (candidate <= 0) continue;
+                        if (!LooksLikeEntityList(handle, client.BaseAddress, client.ModuleMemorySize, candidate))
+                            continue;
+
+                        Console.WriteLine($"[Offsets] dwEntityList 0x{dumpedOffset:X} -> 0x{candidate:X} (upstream drift).");
+                        return candidate;
+                    }
+                }
+            }
+            finally
+            {
+                foreach (var p in processes) p.Dispose();
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Offsets] dwEntityList validation skipped: {ex.Message}");
+        }
+
+        return dumpedOffset;
+    }
+
+    private static bool LooksLikeEntityList(IntPtr handle, IntPtr moduleBase, int moduleSize, int offset)
+    {
+        var list = Utility.Read<IntPtr>(handle, moduleBase + offset);
+        if (list == IntPtr.Zero) return false;
+
+        var chunk = Utility.Read<IntPtr>(handle, list + 0x10);
+        if (chunk == IntPtr.Zero) return false;
+
+        // Real entities start with a vtable pointer inside client.dll.
+        var entities = 0;
+        for (var i = 0; i < 16; i++)
+        {
+            var entity = Utility.Read<IntPtr>(handle, chunk + 0x70 * i);
+            if (entity == IntPtr.Zero) continue;
+
+            var vtable = Utility.Read<IntPtr>(handle, entity);
+            if (vtable > moduleBase && vtable < moduleBase + moduleSize) entities++;
+        }
+
+        return entities >= 2;
     }
 
     private static int GetInt(JsonElement obj, string name)

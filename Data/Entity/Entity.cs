@@ -34,6 +34,8 @@ public class Entity : EntityBase
         return base.IsAlive() && !_dormant;
     }
 
+    public bool IsDormant => _dormant;
+
     protected override IntPtr ReadControllerBase(GameProcess gameProcess)
     {
         var entryIndex = (Id & 0x7FFF) >> 9;

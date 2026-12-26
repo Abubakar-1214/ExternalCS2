@@ -47,6 +47,10 @@ public abstract class EntityBase
     private int WeaponIndex { get; set; }
     public Vector3 Velocity { get; private set; }
 
+    public bool HasController => ControllerBase != IntPtr.Zero;
+    public bool HasAddress => AddressBase != IntPtr.Zero;
+    public bool LifeStateOk => LifeState;
+
     public virtual bool IsAlive()
     {
         return ControllerBase != IntPtr.Zero &&
