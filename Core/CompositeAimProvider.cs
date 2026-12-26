@@ -20,7 +20,8 @@ namespace CS2GameHelper.Core
             // поправки, поэтому сумматор не удваивает одну и ту же поправку.
             var stat = _stat.GetCorrection(in ctx);
             var neuralBoost = _neural.GetCorrection(in ctx);
-            return stat + neuralBoost;
+            var result = stat + neuralBoost;
+            return float.IsFinite(result.X) && float.IsFinite(result.Y) ? result : Vector2.Zero;
         }
 
         public void AddObservation(in AimContext ctx, float residualX, float residualY)

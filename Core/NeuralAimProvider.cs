@@ -20,6 +20,7 @@ namespace CS2GameHelper.Core
         public int InputDim { get; set; } = NeuralAimProvider.InputDim;
         public float[] Mean { get; set; } = new float[NeuralAimProvider.InputDim];
         public float[] Std { get; set; } = Enumerable.Repeat(1f, NeuralAimProvider.InputDim).ToArray();
+        public int TrainedSamples { get; set; }
     }
 
     public class NeuralAimNetwork : Module<Tensor, Tensor>
@@ -57,6 +58,7 @@ namespace CS2GameHelper.Core
         private const int MaxPendingSize = 64;
         private const string ModelFileName = "neural_aim.pth";
         private const string StatsFileName = "neural_stats.json";
+        private const int MinTrainedSamples = TrainingBatchSize;
 
         private readonly string _modelPath;
         private readonly string _statsPath;
@@ -77,6 +79,10 @@ namespace CS2GameHelper.Core
         // весь массив (Volatile.Write + Volatile.Read).
         private float[] _inputMean = new float[InputDim];
         private float[] _inputStd = Enumerable.Repeat(1f, InputDim).ToArray();
+        // Сколько подтверждённых примеров прошло через optimizer.step() (включая
+        // загруженное из neural_stats.json значение). Пока сеть не обучена,
+        // инференс возвращает ноль — случайные веса не должны давать ±5px шум.
+        private int _trainedSamples;
 
         public NeuralAimProvider()
         {
@@ -132,10 +138,12 @@ namespace CS2GameHelper.Core
             {
                 var json = File.ReadAllText(_statsPath);
                 var stats = JsonSerializer.Deserialize<NormalizationStats>(json);
-                if (stats?.Mean?.Length == InputDim && stats.Std?.Length == InputDim)
+                if (stats?.Mean?.Length == InputDim && stats.Std?.Length == InputDim &&
+                    stats.Mean.All(float.IsFinite) && stats.Std.All(float.IsFinite))
                 {
                     Volatile.Write(ref _inputMean, stats.Mean);
                     Volatile.Write(ref _inputStd, stats.Std);
+                    _trainedSamples = Math.Max(0, stats.TrainedSamples);
                 }
                 else if (stats != null)
                 {
@@ -156,7 +164,8 @@ namespace CS2GameHelper.Core
                 {
                     InputDim = InputDim,
                     Mean = (float[])Volatile.Read(ref _inputMean).Clone(),
-                    Std = (float[])Volatile.Read(ref _inputStd).Clone()
+                    Std = (float[])Volatile.Read(ref _inputStd).Clone(),
+                    TrainedSamples = Volatile.Read(ref _trainedSamples)
                 };
                 var json = JsonSerializer.Serialize(stats, new JsonSerializerOptions { WriteIndented = true });
                 File.WriteAllText(_statsPath, json);
@@ -184,8 +193,13 @@ namespace CS2GameHelper.Core
         public Vector2 GetCorrection(in AimContext ctx)
         {
             if (_network == null || _isDisposed) return Vector2.Zero;
+            if (Volatile.Read(ref _trainedSamples) < MinTrainedSamples) return Vector2.Zero;
 
             var inputRaw = BuildInput(in ctx);
+            for (int i = 0; i < InputDim; i++)
+            {
+                if (!float.IsFinite(inputRaw[i])) return Vector2.Zero;
+            }
 
             // Нормализация (lock-free снимок)
             var mean = Volatile.Read(ref _inputMean);
@@ -194,6 +208,7 @@ namespace CS2GameHelper.Core
             for (int i = 0; i < InputDim; i++)
             {
                 inputNorm[i] = (inputRaw[i] - mean[i]) / (std[i] + 1e-6f);
+                if (!float.IsFinite(inputNorm[i])) return Vector2.Zero;
             }
 
             try
@@ -205,6 +220,7 @@ namespace CS2GameHelper.Core
                     using var pred = _network.forward(inputTensor);
                     using var predCpu = pred.cpu();
                     var arr = predCpu.data<float>().ToArray();
+                    if (!float.IsFinite(arr[0]) || !float.IsFinite(arr[1])) return Vector2.Zero;
                     return new Vector2(arr[0], arr[1]);
                 }
             }
@@ -218,8 +234,13 @@ namespace CS2GameHelper.Core
         public void AddObservation(in AimContext ctx, float residualX, float residualY)
         {
             if (_isDisposed) return;
+            if (!float.IsFinite(residualX) || !float.IsFinite(residualY)) return;
 
             var input = BuildInput(in ctx);
+            for (int i = 0; i < InputDim; i++)
+            {
+                if (!float.IsFinite(input[i])) return;
+            }
             var output = new[] { residualX, residualY };
             var point = new TrainingDataPoint(input, output);
 
@@ -340,6 +361,8 @@ namespace CS2GameHelper.Core
                         using var loss = functional.mse_loss(pred, targetTensor);
                         loss.backward();
                         _optimizer.step();
+                        Volatile.Write(ref _trainedSamples,
+                            Volatile.Read(ref _trainedSamples) + batch.Count);
                     }
                 }
                 catch (Exception ex)
@@ -362,6 +385,7 @@ namespace CS2GameHelper.Core
                     _network.eval();
                     _network.save(_modelPath);
                 }
+                SaveStats();
             }
         }
 

@@ -23,6 +23,9 @@ public class StatisticalAimProvider : IAimCorrectionProvider
     private readonly Queue<(DateTime When, float Distance, float ResX, float ResY)> _pending = new();
     private const double MaxWeight = 100.0;
     private const double Alpha = 0.1; // EMA коэффициент
+    // После первого подтверждённого наблюдения вес равен Alpha; порог должен
+    // пропускать его, иначе поправка не работает до второй удачи.
+    private const double MinWeight = 0.05;
     private const int PendingWindowMs = 600;
     private const int HitMatchWindowMs = 250;
 
@@ -36,10 +39,14 @@ public class StatisticalAimProvider : IAimCorrectionProvider
     {
         lock (_sync)
         {
+            if (!float.IsFinite(ctx.Distance)) return Vector2.Zero;
             var key = GetBucketKey(ctx.Distance);
-            if (_buckets.TryGetValue(key, out var bucket) && bucket.Weight > 0.1)
+            if (_buckets.TryGetValue(key, out var bucket) && bucket.Weight > MinWeight)
             {
-                return new Vector2((float)(bucket.SumX / bucket.Weight), (float)(bucket.SumY / bucket.Weight));
+                var x = (float)(bucket.SumX / bucket.Weight);
+                var y = (float)(bucket.SumY / bucket.Weight);
+                if (!float.IsFinite(x) || !float.IsFinite(y)) return Vector2.Zero;
+                return new Vector2(x, y);
             }
             return Vector2.Zero;
         }
@@ -47,6 +54,8 @@ public class StatisticalAimProvider : IAimCorrectionProvider
 
     public void AddObservation(in AimContext ctx, float residualX, float residualY)
     {
+        // NaN не проходит сравнение > 50 и пролез бы в очередь/bucket навсегда.
+        if (!float.IsFinite(residualX) || !float.IsFinite(residualY) || !float.IsFinite(ctx.Distance)) return;
         if (Math.Abs(residualX) > 50 || Math.Abs(residualY) > 50) return;
 
         lock (_sync)
@@ -60,9 +69,9 @@ public class StatisticalAimProvider : IAimCorrectionProvider
 
     public void ConfirmHit()
     {
-        var cutoff = DateTime.UtcNow.AddMilliseconds(-HitMatchWindowMs);
         lock (_sync)
         {
+            var cutoff = DateTime.UtcNow.AddMilliseconds(-HitMatchWindowMs);
             while (_pending.Count > 0)
             {
                 var entry = _pending.Dequeue();
@@ -101,7 +110,8 @@ public class StatisticalAimProvider : IAimCorrectionProvider
             try
             {
                 var serializable = _buckets
-                    .Where(kv => kv.Value.Weight > 0.1)
+                    .Where(kv => kv.Value.Weight > MinWeight &&
+                                 double.IsFinite(kv.Value.SumX) && double.IsFinite(kv.Value.SumY))
                     .ToDictionary(kv => kv.Key.ToString(), kv => kv.Value);
 
                 var options = new JsonSerializerOptions
@@ -136,7 +146,9 @@ public class StatisticalAimProvider : IAimCorrectionProvider
                     _buckets.Clear();
                     foreach (var (keyStr, data) in dict)
                     {
-                        if (int.TryParse(keyStr, out int key) && data.Weight > 0.1)
+                        if (int.TryParse(keyStr, out int key) && data.Weight > MinWeight &&
+                            double.IsFinite(data.SumX) && double.IsFinite(data.SumY) &&
+                            double.IsFinite(data.Weight))
                         {
                             _buckets[key] = data;
                         }
