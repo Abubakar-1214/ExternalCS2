@@ -12,7 +12,7 @@ namespace CS2GameHelper.Features;
 
 public static class HitSound
 {
-    private static int _lastDamage = 0;
+    private static int _lastDamage = -1;
     private static DateTime _lastPlayTime = DateTime.MinValue;
     private static readonly object _sync = new();
 
@@ -79,9 +79,17 @@ public static class HitSound
             IntPtr.Add(actionTracking, Offsets.m_flTotalRoundDamageDealt)
         );
 
+        // First sample after start, or the counter dropped after a new round / respawn.
+        if (_lastDamage < 0 || currentDamage < _lastDamage)
+        {
+            _lastDamage = currentDamage;
+            return;
+        }
+
         if (currentDamage > _lastDamage)
         {
             var delta = currentDamage - _lastDamage;
+            _lastDamage = currentDamage;
             var cfg = ConfigManager.Load();
             var hsCfg = cfg.HitSound ?? new ConfigManager.HitSoundConfig();
 
@@ -116,7 +124,6 @@ public static class HitSound
 
             lock (_sync)
             {
-                _lastDamage = currentDamage;
                 _lastPlayTime = DateTime.Now;
             }
         }
@@ -183,7 +190,9 @@ public static class HitSound
     private static uint ParseColorHex(string hex)
     {
         if (string.IsNullOrWhiteSpace(hex)) return 0xFFFFFFFFu;
-        hex = hex.Trim().TrimStart('#').TrimStart('0', 'x', 'X');
+        hex = hex.Trim();
+        if (hex.StartsWith('#')) hex = hex.Substring(1);
+        if (hex.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) hex = hex.Substring(2);
         if (hex.Length > 8) hex = hex.Substring(hex.Length - 8);
         if (hex.Length == 6) hex = "FF" + hex; // добавляем альфу
         try

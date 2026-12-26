@@ -130,10 +130,10 @@ public static class EspBox
             : config.TeamColor;
 
         byte alpha = isVisible
-            ? Convert.ToByte(config.VisibleAlpha, 16)
-            : Convert.ToByte(config.InvisibleAlpha, 16);
+            ? ParseAlpha(config.VisibleAlpha)
+            : ParseAlpha(config.InvisibleAlpha);
 
-        uint baseColor = Convert.ToUInt32(colorHex, 16);
+        uint baseColor = ParseColor(colorHex);
         uint boxColor = SetAlpha(baseColor, alpha);
 
         // === Бокс ===
@@ -276,6 +276,30 @@ public static class EspBox
     private static uint SetAlpha(uint color, byte alpha)
     {
         return ((uint)alpha << 24) | (color & 0x00FFFFFFu);
+    }
+
+    private static string NormalizeHex(string? hex)
+    {
+        if (string.IsNullOrWhiteSpace(hex)) return string.Empty;
+        hex = hex.Trim();
+        if (hex.StartsWith('#')) hex = hex.Substring(1);
+        if (hex.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) hex = hex.Substring(2);
+        return hex;
+    }
+
+    private static byte ParseAlpha(string? hex)
+    {
+        hex = NormalizeHex(hex);
+        try { return Convert.ToByte(hex, 16); }
+        catch { return 0xFF; }
+    }
+
+    private static uint ParseColor(string? hex)
+    {
+        hex = NormalizeHex(hex);
+        if (hex.Length > 8) hex = hex.Substring(hex.Length - 8);
+        try { return Convert.ToUInt32(hex, 16); }
+        catch { return EspColor.Red; }
     }
 
     private static (Vector2, Vector2)? GetEntityBoundingBox(Player player, Entity entity)

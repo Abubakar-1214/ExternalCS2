@@ -46,15 +46,15 @@ public sealed class TriggerBot : ThreadedServiceBase
         if (_gameProcess.Process == null)
             return;
 
-        var entityTeam = _gameProcess.Read<int>(targetEntity + Offsets.m_iTeamNum);
+        var entityTeam = _gameProcess.Read<byte>(targetEntity + Offsets.m_iTeamNum);
         if (!ShouldTriggerOnEntity(entityTeam))
             return;
 
         if (!IsAimingAtEntity(targetEntity))
             return;
 
-        await ExecuteTrigger();
         _lastShot = DateTime.Now;
+        await ExecuteTrigger();
     }
 
     private bool ShouldExecuteTriggerBot()
