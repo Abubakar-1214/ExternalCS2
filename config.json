@@ -2,7 +2,7 @@
   "aimBot": true,
   "aimBotAutoShoot": true,
   "bombTimer": true,
-  "skeletonEsp": false,
+  "skeletonEsp": true,
   "triggerBot": true,
   "aimBotKey": 1,
   "triggerBotKey": 164,
@@ -57,5 +57,16 @@
     "headshotSoundFile": "assets/sounds/headshot.wav",
     "headshotDamageThreshold": 100,
     "textDurationSeconds": 1.5
+  },
+  "aimBotTuning": {
+    "humanReactThreshold": 30.0,
+    "humanEaseDistancePixels": 35.0,
+    "humanMinimumGain": 0.15,
+    "lockJitterStartMs": 600,
+    "lockJitterStrongMs": 1500,
+    "minShootIntervalMs": 100,
+    "aimSmoothing": 3.0,
+    "aimUpdateIntervalMs": 500,
+    "humanizationSeed": 0
   }
 }

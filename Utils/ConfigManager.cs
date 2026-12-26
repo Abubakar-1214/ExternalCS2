@@ -139,7 +139,34 @@ public class ConfigManager
         public double TextDurationSeconds { get; set; } = 1.5;    // длительность текста в секундах
     }
 
+    private static readonly object SharedLock = new();
+    private static ConfigManager? _shared;
+    private static string? _sharedPath;
+
+    private static string ConfigPath => Path.GetFullPath(ConfigFile);
+
+    /// <summary>
+    /// Returns the single shared instance so live edits made through the overlay menu are
+    /// seen by every consumer (AimBot, ESP features, Program) without a restart or disk reload.
+    /// </summary>
     public static ConfigManager Load()
+    {
+        var path = ConfigPath;
+        lock (SharedLock)
+        {
+            if (_shared != null && _sharedPath == path)
+            {
+                return _shared;
+            }
+
+            var loaded = LoadFromDisk();
+            _shared = loaded;
+            _sharedPath = path;
+            return loaded;
+        }
+    }
+
+    private static ConfigManager LoadFromDisk()
     {
         try
         {
@@ -187,7 +214,7 @@ public class ConfigManager
     {
         try
         {
-            var fresh = Load();
+            var fresh = LoadFromDisk();
             CopyFrom(fresh);
             return true;
         }
